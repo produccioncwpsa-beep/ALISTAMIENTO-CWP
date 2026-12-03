@@ -166,7 +166,8 @@ async function rutear() {
   document.getElementById('titulo').textContent = m.nombre;
   $app.style.maxWidth = m.id === 'tablero' ? 'none' : '';
   $app.innerHTML = '<p class="cargando">Cargando…</p>';
-  try { await m.f(sub ? decodeURIComponent(sub) : undefined, extra); } catch (e) { console.error(e); $app.innerHTML = `<div class="aviso rojo">No se pudo cargar: ${esc(e.message || e)}</div>`; }
+  const extra2 = location.hash.replace(/^#\/?/, '').split('/')[3];
+  try { await m.f(sub ? decodeURIComponent(sub) : undefined, extra, extra2); } catch (e) { console.error(e); $app.innerHTML = `<div class="aviso rojo">No se pudo cargar: ${esc(e.message || e)}</div>`; }
 }
 
 /* =====================================================================
@@ -181,14 +182,25 @@ function tarjetaLinea(l, ruta) {
     ${barra(l.piezas_montadas, l.piezas_requeridas)}
     <span class="nota">${num(l.piezas_montadas)} de ${num(l.piezas_requeridas)} piezas${l.piezas_faltan && l.incompletas ? ` · <b style="color:var(--amarillo)">${num(l.piezas_faltan)} faltan</b>` : ''}</span></div><span style="font-size:22px">›</span></li>`;
 }
-async function vAlistar(sub, extra) {
+const familia = n => String(n || '').replace(/\s(\d,\d{2}(-\d,\d{2})?|\dx\d)(?=\s|$)/g, '').replace(/\s+/g, ' ').trim();
+function tarjetaFamilia(fam, ls, f) {
+  const tr = ls.reduce((s, l) => s + l.piezas_requeridas, 0), tm = ls.reduce((s, l) => s + l.piezas_montadas, 0);
+  return `<li data-acc="ir" data-ruta="alistar/familia/${f}/${encodeURIComponent(fam)}" style="cursor:pointer;border:2px solid var(--azul)">${bigPct(tm, tr)}<div class="crece">
+    <b>${esc(fam)}</b> <span class="chip EN">${ls.length} referencias juntas</span><br>
+    ${ls.map(l => `<span class="nota">${esc(l.referencia)} · ${num(l.kits)} kits · <b style="color:${colorPct(pct(l.piezas_montadas, l.piezas_requeridas))}">${pct(l.piezas_montadas, l.piezas_requeridas)}%</b></span>`).join('<br>')}
+    ${barra(tm, tr)}<span class="nota">${num(tm)} de ${num(tr)} piezas</span></div><span style="font-size:22px">›</span></li>`;
+}
+async function vAlistar(sub, extra, extra2) {
   if (sub === 'linea') return vLinea(Number(extra));
+  if (sub === 'familia') return vFamilia(extra, decodeURIComponent(extra2 || ''));
   const f = sub || hoyISO();
   const ls = await lineasDe(f);
   const tr = ls.reduce((s, l) => s + l.piezas_requeridas, 0), tm = ls.reduce((s, l) => s + l.piezas_montadas, 0);
   $app.innerHTML = `<label>Fecha de despacho</label><input id="aFecha" type="date" value="${f}">
     ${ls.length ? `<div class="tarjeta" style="margin-top:12px;display:flex;gap:14px;align-items:center">${bigPct(tm, tr)}<div class="crece" style="flex:1"><b>Avance del despacho</b>${barra(tm, tr)}<span class="nota">${num(tm)} de ${num(tr)} piezas · ${ls.filter(l => l.estado === 'COMPLETA').length} de ${ls.length} referencias completas</span></div></div>` : ''}
-    ${ls.length ? `<ul class="lista" style="margin-top:12px">${ls.map(l => tarjetaLinea(l, 'alistar/linea/' + l.linea_id)).join('')}</ul>`
+    ${ls.length ? `<ul class="lista" style="margin-top:12px">${Object.entries(ls.reduce((g, l) => ((g[familia(l.referencia)] ||= []).push(l), g), {})).map(([fam, xs]) =>
+        xs.length > 1 ? tarjetaFamilia(fam, xs, f) : tarjetaLinea(xs[0], 'alistar/linea/' + xs[0].linea_id)).join('')}</ul>
+      <p class="nota">Las referencias de la misma familia (ej. Mila 1,60 y Mila 2x2) se alistan juntas en una sola hoja; cada una conserva su propio avance.</p>`
       : `<div class="aviso amarillo">No hay plan de despacho para ${fecha(f)}.</div>`}`;
   document.getElementById('aFecha').onchange = e => location.hash = '#/alistar/' + e.target.value;
   clearTimeout(CACHE.refresco);
@@ -230,6 +242,93 @@ async function vLinea(id, soloPend = CACHE.soloPend ?? false) {
   if (items.length) html += `<p class="nota">Toque el cuadro para marcar la pieza completa. Toque el nombre si la monta incompleta.</p>`;
   $app.innerHTML = html;
 }
+/* ---------- hoja agrupada por familia: piezas iguales se suman, el avance queda por referencia ---------- */
+async function vFamilia(f, fam, soloPend = CACHE.soloPend ?? false) {
+  const m = await maestros();
+  const ls = (await lineasDe(f)).filter(l => familia(l.referencia) === fam);
+  if (!ls.length) { $app.innerHTML = '<div class="aviso rojo">No hay referencias de esa familia en el plan.</div>'; return; }
+  const items = await todo('alistamiento', '*,pieza(*)', x => x.in('linea_id', ls.map(l => l.linea_id)));
+  const corto = l => (l.referencia.match(/\d,\d{2}(-\d,\d{2})?|\dx\d/) || [l.referencia])[0];
+  const lin = Object.fromEntries(ls.map(l => [l.linea_id, l]));
+  const G = {};
+  for (const a of items) {
+    const p = a.pieza, k = [p.parte || '', p.espesor, p.ancho, p.largo].join('|');
+    const g = G[k] ||= {k, p, items: [], nombres: new Set()};
+    g.items.push(a); g.nombres.add(p.nombre || 'Pieza ' + p.num);
+  }
+  const grupos = Object.values(G).map(g => {
+    const req = g.items.reduce((s, a) => s + a.requeridas, 0), mon = g.items.reduce((s, a) => s + a.montadas, 0);
+    const estado = mon >= req ? 'COMPLETA' : g.items.some(a => a.estado === 'INCOMPLETA') ? 'INCOMPLETA' : g.items.some(a => a.montadas > 0) ? 'INCOMPLETA' : 'PENDIENTE';
+    return {...g, req, mon, faltan: req - mon, estado, zona: g.items.find(a => a.zona_id)?.zona_id};
+  });
+  const ordenParte = Object.fromEntries(m.partes.map(p => [p.nombre, p.orden]));
+  grupos.sort((a, b) => (ordenParte[a.p.parte] ?? 999) - (ordenParte[b.p.parte] ?? 999) || b.p.largo - a.p.largo);
+  CACHE.familia = {f, fam, grupos};
+  const zonas = Object.fromEntries(m.zonas.map(z => [z.zona_id, z.nombre]));
+  const tr = ls.reduce((s, l) => s + l.piezas_requeridas, 0), tm = ls.reduce((s, l) => s + l.piezas_montadas, 0);
+  const ver = soloPend ? grupos.filter(g => g.estado !== 'COMPLETA') : grupos;
+  let html = `<div class="tarjeta"><div style="display:flex;gap:12px;align-items:center">${bigPct(tm, tr)}<div style="flex:1"><b style="font-size:18px">${esc(fam)}</b><br><span class="nota">${fecha(f)} · hoja combinada</span></div></div>
+    <div class="cifras" style="margin-top:10px">${ls.map(l => `<div class="cifra" data-acc="ir" data-ruta="alistar/linea/${l.linea_id}" style="cursor:pointer"><b style="color:${colorPct(pct(l.piezas_montadas, l.piezas_requeridas))}">${pct(l.piezas_montadas, l.piezas_requeridas)}%</b><span>${esc(corto(l))} · ${num(l.kits)} kits${l.estiba ? ' · E' + esc(l.estiba) : ''}</span></div>`).join('')}</div>
+    <div style="margin-top:10px">${barra(tm, tr)}</div><span class="nota">${num(tm)} de ${num(tr)} piezas · ${grupos.length} medidas distintas</span></div>
+    <div class="pestanas"><button class="${!soloPend ? 'activo' : ''}" data-acc="filtroPendFam" data-v="0">Todas (${grupos.length})</button>
+    <button class="${soloPend ? 'activo' : ''}" data-acc="filtroPendFam" data-v="1">Por montar (${grupos.filter(g => g.estado !== 'COMPLETA').length})</button></div>`;
+  let parteAct = null;
+  ver.forEach(g => {
+    const i = grupos.indexOf(g), p = g.p;
+    if ((p.parte || 'Sin parte') !== parteAct) { parteAct = p.parte || 'Sin parte'; html += `<div class="grupo">${esc(parteAct)}</div>`; }
+    const reparto = g.items.map(a => `${esc(corto(lin[a.linea_id]))}: ${a.montadas}/${a.requeridas}`).join(' · ');
+    html += `<div class="pz ${g.estado}">
+      <button class="chulo" data-acc="chulearFam" data-i="${i}">${g.estado === 'COMPLETA' ? '✓' : g.estado === 'INCOMPLETA' ? '−' + g.faltan : ''}</button>
+      <div class="crece" data-acc="incompletaFam" data-i="${i}" style="cursor:pointer"><b>${esc([...g.nombres].join(' / '))}</b><br>
+      <span class="nota">${medidas(p)} · ${g.items.length > 1 ? '<b>compartida</b> · ' : ''}${reparto}</span>
+      ${g.estado === 'INCOMPLETA' ? `<br><span style="color:#6a5000;font-weight:700">Faltan ${num(g.faltan)}${g.zona ? ' · en ' + esc(zonas[g.zona]) : ''}</span>` : ''}</div>
+      <div class="cant">${num(g.estado === 'INCOMPLETA' ? g.mon : g.req)}<small>${g.estado === 'INCOMPLETA' ? 'de ' + num(g.req) : 'piezas'}</small></div></div>`;
+  });
+  html += `<p class="nota">Las piezas con la misma parte y medida se suman. Al marcar, la app reparte lo montado entre las referencias en orden (primero completa una y luego la otra), así cada una conserva su avance.</p>`;
+  $app.innerHTML = html;
+}
+const recargarFam = () => vFamilia(CACHE.familia.f, CACHE.familia.fam, CACHE.soloPend ?? false);
+ACC.filtroPendFam = el => { CACHE.soloPend = el.dataset.v === '1'; recargarFam(); };
+async function repartir(g, montadasTotal, zona, nota) {
+  let resto = montadasTotal;
+  for (const a of g.items) {
+    const v = Math.min(a.requeridas, Math.max(0, resto)); resto -= v;
+    if (v === a.requeridas) await rpc('marcar_pieza', {p_alist: a.alist_id, p_montadas: v, p_zona: null, p_nota: null});
+    else await rpc('marcar_pieza', {p_alist: a.alist_id, p_montadas: v, p_zona: zona, p_nota: nota});
+  }
+}
+ACC.chulearFam = async el => {
+  if (!tengo('ALISTADOR', 'PLANEACION')) return toast('Su rol solo puede consultar', 'alerta');
+  const g = CACHE.familia.grupos[Number(el.dataset.i)];
+  if (g.estado === 'COMPLETA') {
+    if (!confirm('¿Quitar el chulo de esta pieza en todas las referencias?')) return;
+    for (const a of g.items) await rpc('desmarcar_pieza', {p_alist: a.alist_id});
+  } else await repartir(g, g.req, null, null);
+  recargarFam();
+};
+ACC.incompletaFam = async el => {
+  if (!tengo('ALISTADOR', 'PLANEACION')) return;
+  const g = CACHE.familia.grupos[Number(el.dataset.i)], m = await maestros();
+  abrirModal(`<h3>${esc([...g.nombres].join(' / '))}</h3><p class="nota">${esc(g.p.parte || '')} · ${medidas(g.p)} · Se necesitan <b>${num(g.req)}</b> entre ${g.items.length} referencia(s)</p>
+    <label>¿Cuántas faltan en total?</label><input id="iFaltan" type="number" inputmode="numeric" min="1" max="${g.req}" value="${g.estado === 'INCOMPLETA' ? g.faltan : ''}">
+    <label>¿En qué zona están?</label><div class="opciones" id="iZona">${m.zonas.filter(z => z.activa).map(z =>
+      `<button type="button" class="${z.zona_id === g.zona ? 'activo' : ''}" data-acc="elegirZona" data-v="${z.zona_id}">${esc(z.nombre)}</button>`).join('')}</div>
+    <label>Nota (opcional)</label><input id="iNota" placeholder="ej. rotas, mal perforadas">
+    <button class="boton" data-acc="guardarIncompletaFam" data-i="${CACHE.familia.grupos.indexOf(g)}">Guardar faltante</button>
+    ${g.estado !== 'PENDIENTE' ? `<button class="boton verde" data-acc="completarFam" data-i="${CACHE.familia.grupos.indexOf(g)}">Ya llegaron todas: completa</button>` : ''}
+    <button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+};
+ACC.guardarIncompletaFam = btn => conBoton(btn, async () => {
+  const g = CACHE.familia.grupos[Number(btn.dataset.i)], faltan = numVal('iFaltan');
+  const zona = document.getElementById('iZona').dataset.valor ?? document.querySelector('#iZona .activo')?.dataset.v;
+  if (!(faltan >= 1 && faltan <= g.req)) return toast(`Escriba cuántas faltan (1 a ${g.req})`, 'alerta');
+  if (!zona) return toast('Escoja la zona donde están', 'alerta');
+  await repartir(g, g.req - faltan, Number(zona), val('iNota') || null);
+  cerrarModal(); toast(`Faltante registrado: ${faltan}`); recargarFam();
+});
+ACC.completarFam = btn => conBoton(btn, async () => {
+  await repartir(CACHE.familia.grupos[Number(btn.dataset.i)], 1e9, null, null); cerrarModal(); recargarFam();
+});
 ACC.filtroPend = el => { CACHE.soloPend = el.dataset.v === '1'; vLinea(Number(el.dataset.id), CACHE.soloPend); };
 ACC.guardarEstiba = btn => conBoton(btn, async () => {
   await q(sb.from('plan_linea').update({estiba: val('lEstiba') || null}).eq('linea_id', Number(btn.dataset.id)));
