@@ -88,3 +88,14 @@ input[type=checkbox]{width:24px;height:24px}
 
 .pct{font-size:30px;font-weight:900;min-width:76px;text-align:center;line-height:1}
 .lista li .pct{font-size:24px;min-width:62px}
+
+/* tablero */
+.tab-total{color:#fff;font-size:22px;font-weight:800;text-align:center;border-radius:14px;padding:14px;margin:12px 0}
+.tab-total b{font-size:30px}
+.tablero{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
+.tab{position:relative;overflow:hidden;background:#fff;border:3px solid var(--c);border-radius:16px;padding:14px 12px;text-align:center}
+.tab::before{content:'';position:absolute;left:0;bottom:0;height:8px;width:var(--p);background:var(--c)}
+.tab-p{font-size:54px;font-weight:900;line-height:1;color:var(--c)}
+.tab-n{font-size:16px;font-weight:800;margin-top:6px}
+.tab-s{font-size:12px;color:var(--gris);margin-top:4px}
+@media(min-width:1200px){.tablero{grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}.tab-p{font-size:68px}}

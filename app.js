@@ -141,6 +141,7 @@ const MODULOS = [
   {id: 'alistar', nombre: 'Alistar despacho', icono: '✅', roles: ['ALISTADOR', 'PLANEACION'], f: vAlistar},
   {id: 'plan', nombre: 'Plan de despacho', icono: '🗓️', roles: ['PLANEACION'], f: vPlan},
   {id: 'faltantes', nombre: 'Faltantes por zona', icono: '⚠️', roles: ['ALISTADOR', 'PLANEACION', 'PRODUCCION', 'CONSULTA'], f: vFaltantes},
+  {id: 'tablero', nombre: 'Tablero de alistamiento', icono: '🖥️', roles: ['ALISTADOR', 'PLANEACION', 'PRODUCCION', 'CONSULTA'], f: vTablero},
   {id: 'avance', nombre: 'Avance del día', icono: '📊', roles: ['PLANEACION', 'PRODUCCION', 'CONSULTA'], f: vAvance},
   {id: 'cartas', nombre: 'Cartas de producción', icono: '📐', roles: ['PLANEACION'], f: vCartas},
   {id: 'config', nombre: 'Configuración', icono: '⚙️', roles: ['ADMIN'], f: vConfig},
@@ -163,6 +164,7 @@ async function rutear() {
     return;
   }
   document.getElementById('titulo').textContent = m.nombre;
+  $app.style.maxWidth = m.id === 'tablero' ? 'none' : '';
   $app.innerHTML = '<p class="cargando">Cargando…</p>';
   try { await m.f(sub ? decodeURIComponent(sub) : undefined, extra); } catch (e) { console.error(e); $app.innerHTML = `<div class="aviso rojo">No se pudo cargar: ${esc(e.message || e)}</div>`; }
 }
@@ -320,6 +322,26 @@ async function vAvance(sub) {
   clearTimeout(CACHE.refresco);
   CACHE.refresco = setTimeout(() => { if (location.hash.startsWith('#/avance')) vAvance(f); }, 20000);
 }
+
+/* ---------- tablero: solo porcentajes, pensado para pantalla grande ---------- */
+async function vTablero(sub) {
+  const f = sub || hoyISO();
+  const ls = await lineasDe(f);
+  const tr = ls.reduce((s, l) => s + l.piezas_requeridas, 0), tm = ls.reduce((s, l) => s + l.piezas_montadas, 0);
+  ls.sort((a, b) => pct(a.piezas_montadas, a.piezas_requeridas) - pct(b.piezas_montadas, b.piezas_requeridas));
+  $app.innerHTML = `<div class="fila" style="align-items:center"><input id="tFecha" type="date" value="${f}" style="max-width:200px">
+    <span class="nota" style="flex:1">Se actualiza solo cada 15 s · ${new Date().toLocaleTimeString('es-CO', {hour:'2-digit', minute:'2-digit'})}</span>
+    <button class="boton sec chico" style="flex:0 0 auto" data-acc="pantallaCompleta">⛶ Pantalla completa</button></div>
+    <div class="tab-total" style="background:${colorPct(pct(tm, tr))}">DESPACHO ${fecha(f).toUpperCase()} · <b>${pct(tm, tr)}%</b> · ${ls.filter(l => l.estado === 'COMPLETA').length}/${ls.length} completas</div>
+    ${ls.length ? `<div class="tablero">${ls.map(l => { const p = pct(l.piezas_montadas, l.piezas_requeridas);
+      return `<div class="tab" style="--p:${p}%;--c:${colorPct(p)}"><div class="tab-p">${p}%</div><div class="tab-n">${esc(l.referencia)}</div>
+      <div class="tab-s">${esc(l.cliente || '')}${l.estiba ? ' · Estiba ' + esc(l.estiba) : ''}${l.incompletas ? ' · ⚠ ' + l.incompletas + ' con faltantes' : ''}</div></div>`; }).join('')}</div>`
+      : '<div class="aviso amarillo">No hay plan de despacho para esta fecha.</div>'}`;
+  document.getElementById('tFecha').onchange = e => location.hash = '#/tablero/' + e.target.value;
+  clearTimeout(CACHE.refresco);
+  CACHE.refresco = setTimeout(() => { if (location.hash.startsWith('#/tablero')) vTablero(sub); }, 15000);
+}
+ACC.pantallaCompleta = () => { document.documentElement.requestFullscreen?.(); };
 
 /* =====================================================================
    PLAN DE DESPACHO (planeación)
