@@ -220,6 +220,7 @@ async function vLinea(id, soloPend = CACHE.soloPend ?? false) {
   const ver = soloPend ? items.filter(a => a.estado !== 'COMPLETA') : items;
   let html = `<div class="tarjeta"><div style="display:flex;gap:12px;align-items:center">${bigPct(l.piezas_montadas, l.piezas_requeridas)}<div style="flex:1"><b style="font-size:18px">${esc(l.referencia)}</b> ${chip(l.estado)}</div></div>
     <span class="nota">${esc(l.cliente || '')} · ${fecha(l.fecha)} · <b>${num(l.kits)} kits</b>${l.op ? ' · OP ' + esc(l.op) : ''}</span>
+    ${planoDe(l.referencia_id, m) ? `<button class="boton sec chico" style="margin-top:8px" data-acc="verPlano" data-r="${l.referencia_id}">📐 Ver plano</button>` : ''}
     <div class="fila" style="margin-top:8px;align-items:end"><div><label style="margin-top:0">N.º de estiba</label><input id="lEstiba" value="${esc(l.estiba || '')}" placeholder="ej. 12"></div>
     <button class="boton sec chico" style="flex:0 0 auto;height:48px" data-acc="guardarEstiba" data-id="${id}">Guardar</button></div>
     <div style="margin-top:10px">${barra(l.piezas_montadas, l.piezas_requeridas)}</div>
@@ -269,6 +270,7 @@ async function vFamilia(f, fam, soloPend = CACHE.soloPend ?? false) {
   const ver = soloPend ? grupos.filter(g => g.estado !== 'COMPLETA') : grupos;
   let html = `<div class="tarjeta"><div style="display:flex;gap:12px;align-items:center">${bigPct(tm, tr)}<div style="flex:1"><b style="font-size:18px">${esc(fam)}</b><br><span class="nota">${fecha(f)} · hoja combinada</span></div></div>
     <div class="cifras" style="margin-top:10px">${ls.map(l => `<div class="cifra" data-acc="ir" data-ruta="alistar/linea/${l.linea_id}" style="cursor:pointer"><b style="color:${colorPct(pct(l.piezas_montadas, l.piezas_requeridas))}">${pct(l.piezas_montadas, l.piezas_requeridas)}%</b><span>${esc(corto(l))} · ${num(l.kits)} kits${l.estiba ? ' · E' + esc(l.estiba) : ''}</span></div>`).join('')}</div>
+    <div class="fila" style="margin-top:8px">${ls.filter(l => planoDe(l.referencia_id, m)).map(l => `<button class="boton sec chico" data-acc="verPlano" data-r="${l.referencia_id}">📐 Plano ${esc(corto(l))}</button>`).join('')}</div>
     <div style="margin-top:10px">${barra(tm, tr)}</div><span class="nota">${num(tm)} de ${num(tr)} piezas · ${grupos.length} medidas distintas</span></div>
     <div class="pestanas"><button class="${!soloPend ? 'activo' : ''}" data-acc="filtroPendFam" data-v="0">Todas (${grupos.length})</button>
     <button class="${soloPend ? 'activo' : ''}" data-acc="filtroPendFam" data-v="1">Por montar (${grupos.filter(g => g.estado !== 'COMPLETA').length})</button></div>`;
@@ -328,6 +330,38 @@ ACC.guardarIncompletaFam = btn => conBoton(btn, async () => {
 });
 ACC.completarFam = btn => conBoton(btn, async () => {
   await repartir(CACHE.familia.grupos[Number(btn.dataset.i)], 1e9, null, null); cerrarModal(); recargarFam();
+});
+const planoDe = (rid, m) => (m || CACHE.m)?.referencias.find(r => r.referencia_id === rid)?.plano;
+ACC.verPlano = async el => {
+  const w = window.open('', '_blank');
+  const ruta = planoDe(Number(el.dataset.r));
+  const {data, error} = await sb.storage.from('planos').createSignedUrl(ruta, 3600);
+  if (error) { w?.close(); return toast('No se pudo abrir el plano: ' + error.message, 'error'); }
+  if (w) w.location = data.signedUrl; else location.href = data.signedUrl;
+};
+/* subir planos en lote (planeación): el nombre del PDF debe coincidir con la referencia */
+const nombrePlano = n => norm(n.replace(/\.pdf$/i, '').replace(/^(explosi[oó]n y carta|carta y lista con nombres|carta y lista de piezas|carta y proceso|carta de piezas|carta)\s*-\s*/i, '').replace(/\s*\(\d{1,2}-\w+-\d{4}\)/g, ''));
+ACC.subirPlanos = () => {
+  abrirModal(`<h3>Subir planos (PDF)</h3><p class="nota">Seleccione uno o varios PDF. El nombre del archivo debe ser el de la referencia (ej. "Cama Mila 1,60 Natural.pdf"); también sirven los nombres del diseñador ("Carta - Cama Mila 1,60 Natural (26-Julio-2025).pdf"). Si la referencia ya tenía plano, se reemplaza.</p>
+    <input id="plnArchivos" type="file" accept="application/pdf" multiple><div id="plnVista"></div><button class="boton sec" data-acc="cerrar">Cerrar</button>`);
+  document.getElementById('plnArchivos').onchange = async e => {
+    const m = await maestros(true), por = Object.fromEntries(m.referencias.map(r => [norm(r.nombre), r]));
+    CACHE.planos = [...e.target.files].map(f => ({f, ref: por[nombrePlano(f.name)] || null}));
+    const ok = CACHE.planos.filter(x => x.ref).length;
+    document.getElementById('plnVista').innerHTML = `<div class="aviso ${ok === CACHE.planos.length ? 'verde' : 'amarillo'}">${ok} de ${CACHE.planos.length} archivos coinciden con una referencia</div>
+      ${CACHE.planos.filter(x => !x.ref).map(x => `<p class="nota">✘ ${esc(x.f.name)}</p>`).join('')}
+      <button class="boton" data-acc="cargarPlanos" ${ok ? '' : 'disabled'}>Subir ${ok} planos</button><p class="nota" id="plnAvance"></p>`;
+  };
+};
+ACC.cargarPlanos = btn => conBoton(btn, async () => {
+  const xs = CACHE.planos.filter(x => x.ref); let n = 0;
+  for (const x of xs) {
+    const ruta = `${x.ref.referencia_id}.pdf`;
+    await q(sb.storage.from('planos').upload(ruta, x.f, {contentType: 'application/pdf', upsert: true}));
+    await q(sb.from('referencia').update({plano: ruta}).eq('referencia_id', x.ref.referencia_id));
+    document.getElementById('plnAvance').textContent = `Subidos ${++n} de ${xs.length}…`;
+  }
+  CACHE.m = null; cerrarModal(); toast(`${n} planos subidos`); vCartas();
 });
 ACC.filtroPend = el => { CACHE.soloPend = el.dataset.v === '1'; vLinea(Number(el.dataset.id), CACHE.soloPend); };
 ACC.guardarEstiba = btn => conBoton(btn, async () => {
@@ -592,10 +626,10 @@ async function vCartas(sub) {
   (await todo('pieza', 'referencia_id,nombre,parte')).forEach(p => {
     const c = conteo[p.referencia_id] ||= {n: 0, sin: 0}; c.n++; if (!p.nombre || !p.parte) c.sin++;
   });
-  $app.innerHTML = `<div class="fila"><button class="boton" data-acc="subirCartas">📄 Subir cartas (Excel)</button><button class="boton sec" data-acc="bajarPlantilla">Descargar plantilla</button></div>
+  $app.innerHTML = `<div class="fila"><button class="boton" data-acc="subirCartas">📄 Subir cartas (Excel)</button><button class="boton sec" data-acc="bajarPlantilla">Descargar plantilla</button><button class="boton azul" data-acc="subirPlanos">📐 Subir planos (PDF)</button></div>
     <label>Buscar</label><input id="cBuscar" placeholder="nombre o código">
     <ul class="lista" id="cLista" style="margin-top:10px">${m.referencias.map(r => `<li data-acc="ir" data-ruta="cartas/${r.referencia_id}" data-t="${esc(norm(r.nombre + ' ' + (r.codigo || '')))}" style="cursor:pointer">
-      <div class="crece"><b>${esc(r.nombre)}</b>${r.activa ? '' : ' <span class="chip gris">inactiva</span>'}<br><span class="nota">${esc(r.cliente || '')}${r.codigo ? ' · ' + esc(r.codigo) : ''} · ${conteo[r.referencia_id]?.n || 0} piezas
+      <div class="crece"><b>${esc(r.nombre)}</b>${r.activa ? '' : ' <span class="chip gris">inactiva</span>'}<br><span class="nota">${esc(r.cliente || '')}${r.codigo ? ' · ' + esc(r.codigo) : ''} · ${conteo[r.referencia_id]?.n || 0} piezas${r.plano ? ' · 📐 plano' : ' · <span style="color:var(--rojo)">sin plano</span>'}
       ${conteo[r.referencia_id]?.sin ? ` · <b style="color:var(--rojo)">${conteo[r.referencia_id].sin} sin nombre o parte</b>` : ''}</span></div><span>›</span></li>`).join('')}</ul>`;
   document.getElementById('cBuscar').oninput = e => {
     const t = norm(e.target.value).split(' ');
