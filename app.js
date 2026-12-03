@@ -213,6 +213,8 @@ async function vLinea(id, soloPend = CACHE.soloPend ?? false) {
     q(sb.from('alistamiento').select('*,pieza(*)').eq('linea_id', id)),
     maestros()]);
   if (!l) { $app.innerHTML = '<div class="aviso rojo">Esa línea ya no existe.</div>'; return; }
+  const antes = CACHE.estadoLinea?.[id];
+  (CACHE.estadoLinea ||= {})[id] = l.estado;
   CACHE.linea = {l, items};
   const ordenParte = Object.fromEntries(m.partes.map(p => [p.nombre, p.orden]));
   items.sort((a, b) => (ordenParte[a.pieza.parte] ?? 999) - (ordenParte[b.pieza.parte] ?? 999) || a.pieza.num - b.pieza.num);
@@ -227,7 +229,7 @@ async function vLinea(id, soloPend = CACHE.soloPend ?? false) {
     <span class="nota">${num(l.piezas_montadas)} de ${num(l.piezas_requeridas)} piezas · ${l.pendientes} por revisar · ${l.incompletas} incompletas</span></div>
     <div class="pestanas"><button class="${!soloPend ? 'activo' : ''}" data-acc="filtroPend" data-v="0" data-id="${id}">Todas (${items.length})</button>
     <button class="${soloPend ? 'activo' : ''}" data-acc="filtroPend" data-v="1" data-id="${id}">Por montar (${items.filter(a => a.estado !== 'COMPLETA').length})</button>
-    <button data-acc="imprimirLinea">🖨️ Imprimir</button></div>`;
+    <button data-acc="imprimirLinea">🖨️ Lista</button><button data-acc="acta" data-id="${id}" class="${l.estado === 'COMPLETA' ? 'activo' : ''}">📄 Acta de despacho</button></div>`;
   if (!items.length) html += `<div class="aviso rojo">Esta referencia no tiene carta de producción cargada. Avise a planeación.</div>`;
   let parteAct = null;
   for (const a of ver) {
@@ -242,6 +244,7 @@ async function vLinea(id, soloPend = CACHE.soloPend ?? false) {
   }
   if (items.length) html += `<p class="nota">Toque el cuadro para marcar la pieza completa. Toque el nombre si la monta incompleta.</p>`;
   $app.innerHTML = html;
+  if (antes && antes !== 'COMPLETA' && l.estado === 'COMPLETA') avisoCompleta(l);
 }
 /* ---------- hoja agrupada por familia: piezas iguales se suman, el avance queda por referencia ---------- */
 async function vFamilia(f, fam, soloPend = CACHE.soloPend ?? false) {
@@ -265,6 +268,7 @@ async function vFamilia(f, fam, soloPend = CACHE.soloPend ?? false) {
   const ordenParte = Object.fromEntries(m.partes.map(p => [p.nombre, p.orden]));
   grupos.sort((a, b) => (ordenParte[a.p.parte] ?? 999) - (ordenParte[b.p.parte] ?? 999) || b.p.largo - a.p.largo);
   CACHE.familia = {f, fam, grupos};
+  const nuevasCompletas = ls.filter(l => { const a = CACHE.estadoLinea?.[l.linea_id]; (CACHE.estadoLinea ||= {})[l.linea_id] = l.estado; return a && a !== 'COMPLETA' && l.estado === 'COMPLETA'; });
   const zonas = Object.fromEntries(m.zonas.map(z => [z.zona_id, z.nombre]));
   const tr = ls.reduce((s, l) => s + l.piezas_requeridas, 0), tm = ls.reduce((s, l) => s + l.piezas_montadas, 0);
   const ver = soloPend ? grupos.filter(g => g.estado !== 'COMPLETA') : grupos;
@@ -286,8 +290,10 @@ async function vFamilia(f, fam, soloPend = CACHE.soloPend ?? false) {
       ${g.estado === 'INCOMPLETA' ? `<br><span style="color:#6a5000;font-weight:700">Faltan ${num(g.faltan)}${g.zona ? ' · en ' + esc(zonas[g.zona]) : ''}</span>` : ''}</div>
       <div class="cant">${num(g.estado === 'INCOMPLETA' ? g.mon : g.req)}<small>${g.estado === 'INCOMPLETA' ? 'de ' + num(g.req) : 'piezas'}</small></div></div>`;
   });
+  if (ls.some(l => l.estado === 'COMPLETA')) html += `<div class="fila" style="margin-top:10px">${ls.filter(l => l.estado === 'COMPLETA').map(l => `<button class="boton verde chico" data-acc="acta" data-id="${l.linea_id}">📄 Acta ${esc(corto(l))}</button>`).join('')}</div>`;
   html += `<p class="nota">Las piezas con la misma parte y medida se suman. Al marcar, la app reparte lo montado entre las referencias en orden (primero completa una y luego la otra), así cada una conserva su avance.</p>`;
   $app.innerHTML = html;
+  if (nuevasCompletas.length) avisoCompleta(nuevasCompletas[0]);
 }
 const recargarFam = () => vFamilia(CACHE.familia.f, CACHE.familia.fam, CACHE.soloPend ?? false);
 ACC.filtroPendFam = el => { CACHE.soloPend = el.dataset.v === '1'; recargarFam(); };
@@ -363,6 +369,64 @@ ACC.cargarPlanos = btn => conBoton(btn, async () => {
   }
   CACHE.m = null; cerrarModal(); toast(`${n} planos subidos`); vCartas();
 });
+/* ---------- acta de despacho: carta con anotaciones e historial de faltantes ---------- */
+async function imprimirActa(lineaId) {
+  const w = window.open('', '_blank');
+  if (!w) return toast('Permita las ventanas emergentes para imprimir', 'alerta');
+  w.document.write('<p style="font-family:Arial">Preparando acta…</p>');
+  const m = await maestros();
+  const [[l], items, perf] = await Promise.all([
+    q(sb.from('v_avance_linea').select('*').eq('linea_id', lineaId)),
+    q(sb.from('alistamiento').select('*,pieza(*)').eq('linea_id', lineaId)),
+    q(sb.from('perfiles').select('id,nombre'))]);
+  const logs = items.length ? await todo('alistamiento_log', '*', x => x.in('alist_id', items.map(a => a.alist_id)).order('momento')) : [];
+  logs.sort((a, b) => a.momento < b.momento ? -1 : 1);
+  const zonas = Object.fromEntries(m.zonas.map(z => [z.zona_id, z.nombre])), quien = Object.fromEntries(perf.map(p => [p.id, p.nombre]));
+  const ordenParte = Object.fromEntries(m.partes.map(p => [p.nombre, p.orden]));
+  items.sort((a, b) => (ordenParte[a.pieza.parte] ?? 999) - (ordenParte[b.pieza.parte] ?? 999) || a.pieza.num - b.pieza.num);
+  const porAlist = Object.fromEntries(items.map(a => [a.alist_id, a]));
+  const nov = [];
+  for (const g of logs) {
+    const a = porAlist[g.alist_id]; if (!a) continue;
+    if (g.montadas_despues < a.requeridas && g.zona_id)
+      nov.push({a, g, faltan: a.requeridas - g.montadas_despues, sol: logs.find(x => x.alist_id === g.alist_id && x.momento > g.momento && x.montadas_despues >= a.requeridas)});
+  }
+  const fin = logs.length ? logs[logs.length - 1].momento : null;
+  const alistadores = [...new Set(logs.map(g => quien[g.usuario]).filter(Boolean))].join(', ');
+  const css = `body{font-family:Arial,sans-serif;margin:14px;color:#111;font-size:12px}h1{font-size:18px;margin:0}h2{font-size:14px;margin:16px 0 6px;border-bottom:2px solid #333}
+    table{border-collapse:collapse;width:100%}td,th{border:1px solid #999;padding:4px 5px;text-align:left}th{background:#eee}.ok{color:#1a7f37;font-weight:bold}.mal{color:#b3261e;font-weight:bold}
+    .cab{display:flex;justify-content:space-between;align-items:flex-start;border:2px solid #333;padding:8px;margin:8px 0}.cab div{line-height:1.6}.firmas{display:flex;gap:30px;margin-top:40px}.firmas div{flex:1;border-top:1px solid #333;padding-top:4px;text-align:center}
+    @media print{button{display:none}}`;
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Acta de despacho - ${esc(l.referencia)}</title><style>${css}</style></head><body>
+    <button onclick="print()" style="float:right;padding:8px 14px;font-size:14px">🖨️ Imprimir</button>
+    <h1>ACTA DE ALISTAMIENTO Y DESPACHO</h1><div>Colombian Woods Premium S.A.</div>
+    <div class="cab"><div><b>Referencia:</b> ${esc(l.referencia)}<br><b>Cliente:</b> ${esc(l.cliente || '')}<br><b>OP:</b> ${esc(l.op || '—')}</div>
+      <div><b>Fecha de despacho:</b> ${fecha(l.fecha)}<br><b>Kits:</b> ${num(l.kits)}<br><b>Estiba N.º:</b> ${esc(l.estiba || '______')}</div>
+      <div><b>Avance:</b> <span class="${l.estado === 'COMPLETA' ? 'ok' : 'mal'}">${pct(l.piezas_montadas, l.piezas_requeridas)}% ${l.estado === 'COMPLETA' ? '— COMPLETO' : '— INCOMPLETO'}</span><br>
+      <b>Piezas:</b> ${num(l.piezas_montadas)} de ${num(l.piezas_requeridas)}<br><b>Cierre:</b> ${fin ? fechaHora(fin) : '—'}</div></div>
+    <h2>Carta de producción — piezas montadas</h2>
+    <table><tr><th>Parte</th><th>#</th><th>Pieza</th><th>Medidas (cm)</th><th>Por kit</th><th>Requeridas</th><th>Montadas</th><th>Novedad</th></tr>
+    ${items.map(a => { const n = nov.filter(x => x.a === a); return `<tr><td>${esc(a.pieza.parte || '')}</td><td>${a.pieza.num}</td><td>${esc(a.pieza.nombre || '')}</td><td>${medidas(a.pieza)}</td>
+      <td>${num(a.pieza.cantidad, 2)}</td><td>${num(a.requeridas)}</td><td class="${a.montadas >= a.requeridas ? 'ok' : 'mal'}">${num(a.montadas)}${a.montadas >= a.requeridas ? ' ✓' : ''}</td>
+      <td>${n.map(x => `${num(x.faltan)} en ${esc(zonas[x.g.zona_id] || '')}`).join('; ')}</td></tr>`; }).join('')}</table>
+    <h2>Novedades: piezas que pasaron por resane, reproceso u otra zona (${nov.length})</h2>
+    ${nov.length ? `<table><tr><th>Reportado</th><th>Pieza</th><th>Medidas</th><th>Faltaron</th><th>Zona</th><th>Nota</th><th>Reportó</th><th>Completada</th></tr>
+      ${nov.map(x => `<tr><td>${fechaHora(x.g.momento)}</td><td>${esc(x.a.pieza.nombre || '#' + x.a.pieza.num)}</td><td>${medidas(x.a.pieza)}</td><td>${num(x.faltan)}</td>
+      <td><b>${esc(zonas[x.g.zona_id] || '')}</b></td><td>${esc(x.g.nota || '')}</td><td>${esc(quien[x.g.usuario] || '')}</td><td>${x.sol ? fechaHora(x.sol.momento) : '<span class="mal">pendiente</span>'}</td></tr>`).join('')}</table>`
+      : '<p>Sin novedades: todas las piezas se montaron completas al primer alistamiento.</p>'}
+    <p style="margin-top:10px"><b>Alistó:</b> ${esc(alistadores || '')} &nbsp; · &nbsp; <b>Impreso:</b> ${fechaHora(new Date().toISOString())}</p>
+    <div class="firmas"><div>Alistó</div><div>Revisó calidad</div><div>Despachó</div><div>Recibió transportador</div></div>
+    <script>setTimeout(()=>print(),500)<\/script></body></html>`;
+  w.document.open(); w.document.write(html); w.document.close();
+}
+ACC.acta = el => imprimirActa(Number(el.dataset.id));
+function avisoCompleta(l) {
+  abrirModal(`<div style="text-align:center"><div style="font-size:64px">✅</div><h2>¡${esc(l.referencia)} al 100%!</h2>
+    <p>${num(l.piezas_requeridas)} piezas montadas${l.estiba ? ' en la estiba ' + esc(l.estiba) : ''}.</p>
+    <p class="nota">Imprima el acta con la carta de producción y las novedades para pegarla en la estiba y archivarla.</p></div>
+    <button class="boton verde" data-acc="acta" data-id="${l.linea_id}">🖨️ Imprimir acta de despacho</button>
+    <button class="boton sec" data-acc="cerrar">Más tarde</button>`);
+}
 ACC.filtroPend = el => { CACHE.soloPend = el.dataset.v === '1'; vLinea(Number(el.dataset.id), CACHE.soloPend); };
 ACC.guardarEstiba = btn => conBoton(btn, async () => {
   await q(sb.from('plan_linea').update({estiba: val('lEstiba') || null}).eq('linea_id', Number(btn.dataset.id)));
