@@ -406,7 +406,7 @@ ACC.borrarLinea = btn => conBoton(btn, async () => {
 function leerExcel(file) {
   return new Promise((res, rej) => {
     const r = new FileReader();
-    r.onload = e => { try { res(XLSX.read(e.target.result, {type: 'array'})); } catch (x) { rej(x); } };
+    r.onload = e => { try { res(XLSX.read(e.target.result, {type: 'array', cellDates: true})); } catch (x) { rej(x); } };
     r.onerror = rej; r.readAsArrayBuffer(file);
   });
 }
@@ -420,46 +420,67 @@ function filasConEncabezado(ws, pistas) {
   }
   return null;
 }
+const isoDe = v => {
+  if (v instanceof Date) return new Date(v.getTime() - v.getTimezoneOffset() * 60000 + 12 * 3600000).toISOString().slice(0, 10);
+  const m = String(v).match(/(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})/); if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  const m2 = String(v).match(/(\d{4})-(\d{2})-(\d{2})/); return m2 ? m2[0] : '';
+};
 ACC.subirPlan = () => {
-  abrirModal(`<h3>Subir plan de despacho del ${fecha(val('pFecha'))}</h3>
-  <p class="nota">El Excel debe tener una columna de <b>código</b> o <b>referencia</b> y una de <b>cantidad</b> (kits). Opcionales: <b>cliente</b> y <b>OP</b>. Se lee la primera hoja.</p>
+  abrirModal(`<h3>Subir plan de producción / despacho</h3>
+  <p class="nota">Columnas que lee la app: <b>código</b> y/o <b>descripción</b>, <b>cantidad</b>; opcionales <b>cliente</b>, <b>OP</b> y <b>fecha</b>. Se lee la primera hoja.</p>
   <input id="plArchivo" type="file" accept=".xlsx,.xls,.csv"><div id="plVista"></div>
   <button class="boton sec" data-acc="cerrar">Cerrar</button>`);
   document.getElementById('plArchivo').onchange = previsualizarPlan;
 };
 async function previsualizarPlan(e) {
   const m = await maestros(true);
+  const cods = await todo('referencia_codigo', 'codigo,referencia_id');
   const wb = await leerExcel(e.target.files[0]);
-  const r = filasConEncabezado(wb.Sheets[wb.SheetNames[0]], {codigo: /^cod|codigo|item/, referencia: /referencia|descrip|producto|nombre/, cantidad: /cant|kits|unid/, cliente: /cliente/, op: /^op$|orden|pedido/});
-  if (!r) return toast('No encontré las columnas de referencia/código y cantidad', 'error', 7000);
-  const porCodigo = Object.fromEntries(m.referencias.filter(x => x.codigo).map(x => [norm(x.codigo), x]));
+  const r = filasConEncabezado(wb.Sheets[wb.SheetNames[0]], {codigo: /^cod|codigo|item/, referencia: /referencia|descrip|producto|nombre/, cantidad: /^cant|kits|unid/, cliente: /cliente/, op: /^#? ?op$|orden|pedido/, fecha: /fecha|entrega|despacho/});
+  if (!r) return toast('No encontré las columnas de código/descripción y cantidad', 'error', 7000);
+  const porId = Object.fromEntries(m.referencias.map(x => [x.referencia_id, x]));
+  const porCodigo = Object.fromEntries(cods.map(x => [norm(x.codigo), porId[x.referencia_id]]));
+  m.referencias.filter(x => x.codigo).forEach(x => porCodigo[norm(x.codigo)] ||= x);
   const porNombre = Object.fromEntries(m.referencias.map(x => [norm(x.nombre), x]));
   const lineas = r.filas.map(f => {
     const cod = r.idx.codigo >= 0 ? String(f[r.idx.codigo]).trim() : '', nom = r.idx.referencia >= 0 ? String(f[r.idx.referencia]).trim() : '';
     const cant = Number(String(f[r.idx.cantidad]).replace(',', '.'));
     if (!(cant > 0) || (!cod && !nom)) return null;
-    const ref = porCodigo[norm(cod)] || porNombre[norm(nom)] || null;
-    return {cod, nom, cant: Math.round(cant), ref, cliente: r.idx.cliente >= 0 ? String(f[r.idx.cliente]).trim() : '', op: r.idx.op >= 0 ? String(f[r.idx.op]).trim() : ''};
+    const op = r.idx.op >= 0 ? String(f[r.idx.op]).trim() : '';
+    return {cod, nom, cant: Math.round(cant), ref: porCodigo[norm(cod)] || porNombre[norm(nom)] || null,
+      cliente: r.idx.cliente >= 0 ? String(f[r.idx.cliente]).trim() : '', op: op.startsWith('#') ? '' : op,
+      fecha: r.idx.fecha >= 0 ? isoDe(f[r.idx.fecha]) : ''};
   }).filter(Boolean);
   CACHE.planExcel = lineas;
-  document.getElementById('plVista').innerHTML = `<h3>${lineas.length} líneas leídas</h3>
-    <div class="desliza"><table class="tabla"><tr><th>En el Excel</th><th>Kits</th><th>Referencia en la app</th></tr>
-    ${lineas.map((x, i) => `<tr><td>${esc(x.cod)} ${esc(x.nom)}</td><td>${x.cant}</td><td><select class="plRef" data-i="${i}" style="padding:6px;font-size:14px">
+  const conFecha = lineas.some(x => x.fecha), ok = lineas.filter(x => x.ref).length;
+  document.getElementById('plVista').innerHTML = `<h3>${lineas.length} líneas leídas · ${ok} reconocidas</h3>
+    ${conFecha ? `<label style="display:flex;gap:8px;align-items:center"><input type="radio" name="plModo" value="cada" checked> Cada línea en su fecha del Excel</label>
+      <label style="display:flex;gap:8px;align-items:center;margin-top:0"><input type="radio" name="plModo" value="sel"> Solo las líneas del ${fecha(val('pFecha'))}</label>` : ''}
+    <div class="desliza"><table class="tabla"><tr><th>Fecha</th><th>En el Excel</th><th>Cant.</th><th>Referencia en la app</th></tr>
+    ${lineas.map((x, i) => `<tr><td>${x.fecha ? fecha(x.fecha) : ''}</td><td>${esc(x.cod)} ${esc(x.nom)}</td><td>${x.cant}</td><td><select class="plRef" data-i="${i}" style="padding:6px;font-size:14px;max-width:260px">
       <option value="">— No cargar —</option>${opcionesRef(m.referencias).replace(`value="${x.ref?.referencia_id}"`, `value="${x.ref?.referencia_id}" selected`)}</select></td></tr>`).join('')}</table></div>
-    <p class="nota">Revise las que quedaron en "No cargar": escoja la referencia correcta o déjelas así si no se despachan.</p>
+    <p class="nota">Las que quedaron en "No cargar" no tienen carta (o no las reconocí): escoja la referencia si corresponde. La app recuerda el código para la próxima vez.</p>
     <button class="boton" data-acc="cargarPlanExcel">Cargar al plan</button>`;
 }
 ACC.cargarPlanExcel = btn => conBoton(btn, async () => {
-  const m = await maestros(), f = val('pFecha');
-  let n = 0;
+  const m = await maestros(), fsel = val('pFecha');
+  const modo = document.querySelector('input[name="plModo"]:checked')?.value || 'sel';
+  let n = 0, rep = 0, nuevos = [];
+  const existentes = {};
   for (const s of document.querySelectorAll('.plRef')) {
     if (!s.value) continue;
     const x = CACHE.planExcel[Number(s.dataset.i)], ref = m.referencias.find(r => r.referencia_id === Number(s.value));
-    const pid = await planDe(f, x.cliente || ref.cliente);
+    const f = modo === 'cada' && x.fecha ? x.fecha : fsel;
+    if (modo === 'sel' && x.fecha && x.fecha !== fsel) continue;
+    if (x.cod && (!x.ref || x.ref.referencia_id !== ref.referencia_id)) nuevos.push({codigo: x.cod, referencia_id: ref.referencia_id, descripcion: x.nom || null});
+    existentes[f] ||= await lineasDe(f);
+    if (existentes[f].some(l => l.referencia_id === ref.referencia_id && l.kits === x.cant && (l.op || '') === (x.op || ''))) { rep++; continue; }
+    const pid = await planDe(f, ref.cliente || x.cliente);
     await q(sb.from('plan_linea').insert({plan_id: pid, referencia_id: ref.referencia_id, kits: x.cant, op: x.op || null}));
-    n++;
+    existentes[f].push({referencia_id: ref.referencia_id, kits: x.cant, op: x.op}); n++;
   }
-  cerrarModal(); toast(`${n} referencias cargadas al plan`); vPlan(f);
+  if (nuevos.length) await q(sb.from('referencia_codigo').upsert(nuevos, {onConflict: 'codigo'}));
+  cerrarModal(); toast(`${n} líneas cargadas${rep ? ` · ${rep} ya estaban (no se duplicaron)` : ''}`, 'ok', 7000); vPlan(fsel);
 });
 
 /* =====================================================================
