@@ -115,7 +115,7 @@ ACC.registrar = btn => conBoton(btn, async () => {
   if (error) return toast(error.message.includes('registered') ? 'Ese usuario ya existe' : error.message, 'error');
   await iniciar();
 });
-document.getElementById('btnSalir').onclick = async () => { await sb.auth.signOut(); PERFIL = null; CACHE = {}; location.hash = ''; vistaLogin(); };
+document.getElementById('btnSalir').onclick = async () => { clearInterval(CACHE.timerAvisos); document.getElementById('btnAvisos').classList.add('oculto'); await sb.auth.signOut(); PERFIL = null; CACHE = {}; location.hash = ''; vistaLogin(); };
 document.getElementById('btnInicio').onclick = () => { location.hash = '#/'; };
 
 async function iniciar() {
@@ -130,9 +130,58 @@ async function iniciar() {
       <button class="boton" data-acc="recargar">Ya me asignaron, entrar</button></div>`;
     return;
   }
+  iniciarAvisos();
   rutear();
 }
 ACC.recargar = () => iniciar();
+
+/* =====================================================================
+   ALERTAS: referencia al 100 % (administración y planeación)
+   ===================================================================== */
+const LS = {get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }};
+function sonido() {
+  try { const c = new (window.AudioContext || window.webkitAudioContext)(); [660, 880].forEach((f, i) => { const o = c.createOscillator(), g = c.createGain(); o.frequency.value = f; o.connect(g); g.connect(c.destination);
+    g.gain.setValueAtTime(.25, c.currentTime + i * .18); g.gain.exponentialRampToValueAtTime(.001, c.currentTime + i * .18 + .3); o.start(c.currentTime + i * .18); o.stop(c.currentTime + i * .18 + .32); }); } catch (e) {}
+}
+async function revisarAvisos(primera = false) {
+  if (!tengo('PLANEACION')) return;
+  const desde = LS.get('avisoVisto') || new Date(Date.now() - 86400000).toISOString();
+  const {data} = await sb.from('aviso').select('*').gt('creado', desde).order('creado', {ascending: false}).limit(50);
+  const nuevos = data || [];
+  const n = document.getElementById('nAvisos');
+  n.textContent = nuevos.length; n.classList.toggle('oculto', !nuevos.length);
+  const ult = LS.get('avisoNotificado') || desde;
+  const sinNotificar = nuevos.filter(a => a.creado > ult);
+  if (sinNotificar.length && !primera) {
+    sonido();
+    sinNotificar.slice(0, 3).forEach(a => {
+      toast(a.mensaje, 'ok', 9000);
+      try { if ('Notification' in window && Notification.permission === 'granted') new Notification('Alistamiento CWP', {body: a.mensaje, tag: 'aviso' + a.aviso_id}); } catch (e) {}
+    });
+  }
+  if (nuevos.length) LS.set('avisoNotificado', nuevos[0].creado);
+}
+function iniciarAvisos() {
+  if (!tengo('PLANEACION')) return;
+  document.getElementById('btnAvisos').classList.remove('oculto');
+  revisarAvisos(true);
+  clearInterval(CACHE.timerAvisos);
+  CACHE.timerAvisos = setInterval(() => revisarAvisos(), 30000);
+}
+document.getElementById('btnAvisos').onclick = async () => {
+  const {data} = await sb.from('aviso').select('*').order('creado', {ascending: false}).limit(30);
+  const visto = LS.get('avisoVisto') || '';
+  const permiso = 'Notification' in window ? Notification.permission : 'no';
+  abrirModal(`<h3>🔔 Referencias completadas</h3>
+    ${permiso === 'default' ? `<button class="boton azul" data-acc="activarNotif">Activar avisos en este equipo</button><p class="nota">Así le llega la alerta aunque esté en otra pestaña o con la pantalla bloqueada (mientras la app esté abierta).</p>` : ''}
+    ${permiso === 'denied' ? '<div class="aviso amarillo">Las notificaciones están bloqueadas en este navegador. Actívelas en la configuración del sitio.</div>' : ''}
+    <ul class="lista">${(data || []).map(a => `<li style="${a.creado > visto ? 'border-color:var(--verde);background:#e9f7ee' : ''}"><div class="crece">${esc(a.mensaje)}<br><span class="nota">${fechaHora(a.creado)}</span></div>
+      ${a.linea_id ? `<button class="boton chico" data-acc="acta" data-id="${a.linea_id}">📄 Acta</button>` : ''}</li>`).join('') || '<p class="nota">Todavía no hay referencias completadas.</p>'}</ul>
+    <button class="boton sec" data-acc="cerrar">Cerrar</button>`);
+  if (data?.length) LS.set('avisoVisto', data[0].creado);
+  revisarAvisos(true);
+};
+ACC.activarNotif = async () => { try { await Notification.requestPermission(); } catch (e) {} document.getElementById('btnAvisos').click(); };
 
 /* =====================================================================
    MENÚ Y RUTAS

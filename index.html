@@ -8,20 +8,21 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icono.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icono.svg">
-<link rel="stylesheet" href="estilos.css?v=202612031331">
+<link rel="stylesheet" href="estilos.css?v=1796322877">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-<script src="config.js?v=202612031331"></script>
+<script src="config.js?v=1796322877"></script>
 </head>
 <body>
 <header id="barra">
   <button id="btnInicio" class="icono" aria-label="Inicio">⌂</button>
   <div id="titulo">Alistamiento CWP</div>
+  <button id="btnAvisos" class="icono oculto" aria-label="Alertas" style="position:relative">🔔<span id="nAvisos" class="badge oculto"></span></button>
   <button id="btnSalir" class="icono" aria-label="Salir" style="width:auto;padding:0 10px;font-size:14px">Salir</button>
 </header>
 <main id="app"><p class="cargando">Cargando…</p></main>
 <div id="toast"></div>
 <div id="modal" class="oculto"><div class="modal-caja"><div id="modalCuerpo"></div></div></div>
-<script src="app.js?v=202612031331"></script>
+<script src="app.js?v=1796322877"></script>
 </body>
 </html>

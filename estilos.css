@@ -100,3 +100,5 @@ input[type=checkbox]{width:24px;height:24px}
 .tab-s{font-size:12px;color:var(--gris);margin-top:4px}
 @media(min-width:1200px){.tablero{grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}.tab-p{font-size:68px}}
 input[type=radio]{width:20px;height:20px;flex:0 0 auto}
+
+.badge{position:absolute;top:-4px;right:-4px;background:var(--rojo);color:#fff;border-radius:999px;font-size:12px;font-weight:800;min-width:20px;height:20px;line-height:20px;text-align:center;padding:0 5px}
