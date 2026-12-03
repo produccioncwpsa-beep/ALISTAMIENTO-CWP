@@ -181,6 +181,38 @@ document.getElementById('btnAvisos').onclick = async () => {
   if (data?.length) LS.set('avisoVisto', data[0].creado);
   revisarAvisos(true);
 };
+const TABLAS_RESPALDO = [['referencia', 'referencia_id'], ['pieza', 'pieza_id'], ['referencia_codigo', 'codigo'], ['plan_despacho', 'plan_id'], ['plan_linea', 'linea_id'],
+  ['alistamiento', 'alist_id'], ['alistamiento_log', 'log_id'], ['aviso', 'aviso_id'], ['zona', 'zona_id'], ['parte', 'nombre'], ['perfiles', 'id']];
+async function leerTodo(tabla, orden) {
+  const filas = [];
+  for (let desde = 0; ; desde += 1000) {
+    let r = await sb.from(tabla).select('*').order(orden).range(desde, desde + 999);
+    if (r.error && desde === 0) r = await sb.from(tabla).select('*').range(desde, desde + 999);
+    if (r.error) throw new Error(tabla + ': ' + r.error.message);
+    filas.push(...r.data);
+    if (r.data.length < 1000) return filas;
+  }
+}
+ACC.respaldo = async (b) => {
+  b.disabled = true; const txt = b.textContent;
+  try {
+    const wb = XLSX.utils.book_new(), resumen = [];
+    for (const [tabla, orden] of TABLAS_RESPALDO) {
+      b.textContent = 'Leyendo ' + tabla + '…';
+      const filas = await leerTodo(tabla, orden);
+      resumen.push({tabla, registros: filas.length});
+      const limpias = filas.map(f => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v !== null && typeof v === 'object' ? JSON.stringify(v) : v])));
+      XLSX.utils.book_append_sheet(wb, limpias.length ? XLSX.utils.json_to_sheet(limpias) : XLSX.utils.aoa_to_sheet([['(sin registros)']]), tabla.slice(0, 31));
+    }
+    const hoja = XLSX.utils.json_to_sheet([{tabla: 'Respaldo generado', registros: new Date().toLocaleString('es-CO')}, ...resumen]);
+    wb.SheetNames.unshift('RESUMEN'); wb.Sheets.RESUMEN = hoja;
+    const f = new Date(), p = n => String(n).padStart(2, '0');
+    XLSX.writeFile(wb, `Respaldo Alistamiento CWP ${f.getFullYear()}-${p(f.getMonth() + 1)}-${p(f.getDate())} ${p(f.getHours())}${p(f.getMinutes())}.xlsx`);
+    LS.set('ultimoRespaldo', String(Date.now()));
+    toast('Respaldo descargado: ' + resumen.reduce((a, x) => a + x.registros, 0) + ' registros');
+    setTimeout(() => vConfig('respaldo'), 800);
+  } catch (e) { toast('No se pudo completar el respaldo: ' + e.message, 'error', 8000); b.disabled = false; b.textContent = txt; }
+};
 ACC.activarNotif = async () => { try { await Notification.requestPermission(); } catch (e) {} document.getElementById('btnAvisos').click(); };
 
 /* =====================================================================
@@ -822,7 +854,18 @@ ACC.cargarCartas = btn => conBoton(btn, async () => {
    CONFIGURACIÓN (administradora)
    ===================================================================== */
 async function vConfig(sub = 'usuarios') {
-  const t = pestanas([['usuarios', 'Usuarios'], ['zonas', 'Zonas'], ['partes', 'Partes']], sub, 'config');
+  const t = pestanas([['usuarios', 'Usuarios'], ['zonas', 'Zonas'], ['partes', 'Partes'], ['respaldo', '💾 Respaldo']], sub, 'config');
+  if (sub === 'respaldo') {
+    const ult = LS.get('ultimoRespaldo');
+    const dias = ult ? Math.floor((Date.now() - Number(ult)) / 86400000) : null;
+    $app.innerHTML = t + `<div class="tarjeta"><h3>Respaldo de la información</h3>
+      <p>Descarga un Excel con toda la información de la app: cartas, piezas, códigos, planes, alistamientos, novedades, avisos, zonas, partes y usuarios (una hoja por tabla).</p>
+      <p class="nota">${ult ? `Último respaldo desde este equipo: <b>${fechaHora(new Date(Number(ult)).toISOString())}</b> (hace ${dias} día${dias === 1 ? '' : 's'})` : 'Todavía no se ha descargado ningún respaldo desde este equipo.'}</p>
+      ${dias === null || dias >= 7 ? '<div class="aviso amarillo">Se recomienda descargar un respaldo cada semana y guardarlo en el disco externo o en Drive.</div>' : ''}
+      <button class="boton" data-acc="respaldo">💾 Descargar respaldo ahora</button>
+      <p class="nota" style="margin-top:10px">Los planos PDF no van en el Excel: el original está en la carpeta PROVEEDORES del disco externo.</p></div>`;
+    return;
+  }
   const m = await maestros(true);
   if (sub === 'zonas' || sub === 'partes') {
     const lista = sub === 'zonas' ? m.zonas : m.partes;
