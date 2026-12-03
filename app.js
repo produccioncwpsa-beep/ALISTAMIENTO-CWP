@@ -1,0 +1,574 @@
+/* =====================================================================
+   Alistamiento CWP — piezas por estiba para el despacho diario
+   Plan de despacho × cartas de producción = listado de piezas a montar.
+   ===================================================================== */
+'use strict';
+const C = window.CONFIG;
+const sb = supabase.createClient(C.SUPABASE_URL, C.SUPABASE_ANON_KEY);
+const $app = document.getElementById('app');
+let PERFIL = null;
+let CACHE = {};
+
+/* ---------- utilidades ---------- */
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const num = (n, d = 0) => n == null || n === '' ? '' : Number(n).toLocaleString('es-CO', {maximumFractionDigits: d});
+const fecha = s => s ? new Date(s + 'T12:00').toLocaleDateString('es-CO', {weekday:'short', day:'2-digit', month:'short'}) : '';
+const fechaHora = s => s ? new Date(s).toLocaleString('es-CO', {day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit'}) : '';
+const val = id => { const e = document.getElementById(id); return e ? e.value.trim() : ''; };
+const numVal = id => { const v = val(id).replace(',', '.'); return v === '' ? null : Number(v); };
+const hoyISO = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const medidas = p => [p.espesor, p.ancho, p.largo].every(x => x != null) ? `${num(p.espesor,1)} × ${num(p.ancho,1)} × ${num(p.largo,1)} cm` : '';
+const norm = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const CLIENTES = ['MUEBLES TAMARA', 'INDUSTRIAS METALMAD', 'ARTECOSTA', 'MUEBLES Y AMBIENTES', 'CESMAR', 'TUCURINCA', 'CASTOR'];
+const ROLES = {ADMIN:'Administración', PLANEACION:'Planeación (plan y cartas)', ALISTADOR:'Alistador de despacho', PRODUCCION:'Producción (ve faltantes)', CONSULTA:'Consulta'};
+
+function toast(msg, tipo = 'ok', ms = 4500) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.className = tipo; t.style.display = 'block';
+  clearTimeout(t._h); t._h = setTimeout(() => t.style.display = 'none', ms);
+}
+async function q(p) {
+  const {data, error} = await p;
+  if (error) { toast(error.message, 'error', 7000); throw error; }
+  return data;
+}
+const rpc = (fn, args) => q(sb.rpc(fn, args));
+async function todo(tabla, select = '*', mod = x => x) {
+  let out = [];
+  for (let i = 0; ; i += 1000) {
+    const data = await q(mod(sb.from(tabla).select(select)).range(i, i + 999));
+    out = out.concat(data);
+    if (data.length < 1000) break;
+  }
+  return out;
+}
+function abrirModal(html) { document.getElementById('modalCuerpo').innerHTML = html; document.getElementById('modal').classList.remove('oculto'); }
+function cerrarModal() { document.getElementById('modal').classList.add('oculto'); document.getElementById('modalCuerpo').innerHTML = ''; }
+document.getElementById('modal').addEventListener('click', e => { if (e.target.id === 'modal') cerrarModal(); });
+function ocupado(btn, si) { if (!btn) return; btn.disabled = si; if (si) { btn.dataset.t = btn.textContent; btn.textContent = '…'; } else if (btn.dataset.t) btn.textContent = btn.dataset.t; }
+async function conBoton(btn, fn) { ocupado(btn, true); try { await fn(); } catch (e) { console.error(e); } finally { ocupado(btn, false); } }
+
+const ACC = {};
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-acc]');
+  if (!el) return;
+  const f = ACC[el.dataset.acc];
+  if (f) { e.preventDefault(); f(el, e); }
+});
+ACC.cerrar = () => cerrarModal();
+function pestanas(lista, activa, prefijo) {
+  return `<div class="pestanas">${lista.map(([id, txt]) =>
+    `<button class="${id === activa ? 'activo' : ''}" data-acc="ir" data-ruta="${prefijo}/${id}">${txt}</button>`).join('')}</div>`;
+}
+const chip = s => `<span class="chip ${esc(s)}">${esc(s)}</span>`;
+const barra = (a, b) => `<div class="barra-avance"><div style="width:${b ? Math.round(100 * a / b) : 0}%"></div></div>`;
+
+async function maestros(forzar = false) {
+  if (CACHE.m && !forzar) return CACHE.m;
+  const [referencias, zonas, partes] = await Promise.all([
+    todo('referencia', '*', x => x.order('nombre')),
+    q(sb.from('zona').select('*').order('orden')),
+    q(sb.from('parte').select('*').order('orden'))]);
+  return CACHE.m = {referencias, zonas, partes};
+}
+
+function imprimir(titulo, cuerpo) {
+  const w = window.open('', '_blank');
+  if (!w) { toast('Permita las ventanas emergentes para imprimir', 'alerta'); return; }
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(titulo)}</title>
+    <style>body{font-family:Arial,sans-serif;margin:16px;color:#111}table{border-collapse:collapse;width:100%}
+    td,th{border:1px solid #999;padding:5px;font-size:12px;text-align:left}h1{font-size:18px;margin:0 0 4px}.c{width:28px}</style></head>
+    <body>${cuerpo}<script>setTimeout(()=>print(),400)<\/script></body></html>`);
+  w.document.close();
+}
+
+/* =====================================================================
+   ACCESO
+   ===================================================================== */
+const emailDe = u => u.trim().toLowerCase().replace(/\s+/g, '.') + '@' + C.DOMINIO_USUARIOS;
+function vistaLogin(registro = false) {
+  document.getElementById('titulo').textContent = 'Alistamiento CWP';
+  $app.innerHTML = `<div class="acceso tarjeta"><div class="logo">📦</div>
+    <h2 style="text-align:center">${registro ? 'Crear mi usuario' : 'Ingresar'}</h2>
+    ${registro ? `<label>Nombre completo</label><input id="lNombre" autocomplete="name">` : ''}
+    <label>Usuario</label><input id="lUsuario" autocapitalize="none" autocomplete="username" placeholder="ej. juan.perez">
+    <label>Contraseña</label><input id="lClave" type="password" autocomplete="${registro ? 'new-password' : 'current-password'}">
+    <button class="boton" data-acc="${registro ? 'registrar' : 'entrar'}">${registro ? 'Crear usuario' : 'Entrar'}</button>
+    <button class="boton sec" data-acc="${registro ? 'irLogin' : 'irRegistro'}">${registro ? 'Ya tengo usuario' : 'Es mi primera vez: crear usuario'}</button>
+    ${registro ? '<p class="nota">Después de crearlo, la administradora debe asignarle su rol.</p>' : ''}</div>`;
+}
+ACC.irRegistro = () => vistaLogin(true);
+ACC.irLogin = () => vistaLogin(false);
+ACC.entrar = btn => conBoton(btn, async () => {
+  if (!val('lUsuario') || !val('lClave')) return toast('Escriba usuario y contraseña', 'alerta');
+  const {error} = await sb.auth.signInWithPassword({email: emailDe(val('lUsuario')), password: val('lClave')});
+  if (error) return toast('Usuario o contraseña incorrectos', 'error');
+  await iniciar();
+});
+ACC.registrar = btn => conBoton(btn, async () => {
+  if (!val('lNombre') || !val('lUsuario')) return toast('Escriba su nombre y un usuario', 'alerta');
+  if (val('lClave').length < 6) return toast('La contraseña debe tener mínimo 6 caracteres', 'alerta');
+  const {error} = await sb.auth.signUp({email: emailDe(val('lUsuario')), password: val('lClave'), options: {data: {nombre: val('lNombre')}}});
+  if (error) return toast(error.message.includes('registered') ? 'Ese usuario ya existe' : error.message, 'error');
+  await iniciar();
+});
+document.getElementById('btnSalir').onclick = async () => { await sb.auth.signOut(); PERFIL = null; CACHE = {}; location.hash = ''; vistaLogin(); };
+document.getElementById('btnInicio').onclick = () => { location.hash = '#/'; };
+
+async function iniciar() {
+  const {data: {session}} = await sb.auth.getSession();
+  if (!session) return vistaLogin();
+  const {data} = await sb.from('perfiles').select('*').eq('id', session.user.id).maybeSingle();
+  PERFIL = data;
+  if (!PERFIL || !PERFIL.rol || !PERFIL.activo) {
+    $app.innerHTML = `<div class="acceso tarjeta"><div class="logo">⏳</div><h2 style="text-align:center">Usuario pendiente</h2>
+      <p>Hola ${esc(PERFIL?.nombre || '')}. Su usuario <b>${esc(PERFIL?.usuario || '')}</b> está creado pero todavía no tiene rol asignado.</p>
+      <p>Pida a la administradora que le asigne su rol y vuelva a entrar.</p>
+      <button class="boton" data-acc="recargar">Ya me asignaron, entrar</button></div>`;
+    return;
+  }
+  rutear();
+}
+ACC.recargar = () => iniciar();
+
+/* =====================================================================
+   MENÚ Y RUTAS
+   ===================================================================== */
+const MODULOS = [
+  {id: 'alistar', nombre: 'Alistar despacho', icono: '✅', roles: ['ALISTADOR', 'PLANEACION'], f: vAlistar},
+  {id: 'plan', nombre: 'Plan de despacho', icono: '🗓️', roles: ['PLANEACION'], f: vPlan},
+  {id: 'faltantes', nombre: 'Faltantes por zona', icono: '⚠️', roles: ['ALISTADOR', 'PLANEACION', 'PRODUCCION', 'CONSULTA'], f: vFaltantes},
+  {id: 'avance', nombre: 'Avance del día', icono: '📊', roles: ['PLANEACION', 'PRODUCCION', 'CONSULTA'], f: vAvance},
+  {id: 'cartas', nombre: 'Cartas de producción', icono: '📐', roles: ['PLANEACION'], f: vCartas},
+  {id: 'config', nombre: 'Configuración', icono: '⚙️', roles: ['ADMIN'], f: vConfig},
+];
+const puede = m => PERFIL && (PERFIL.rol === 'ADMIN' || m.roles.includes(PERFIL.rol));
+const tengo = (...roles) => PERFIL && (PERFIL.rol === 'ADMIN' || roles.includes(PERFIL.rol));
+ACC.ir = el => { location.hash = '#/' + el.dataset.ruta; };
+window.addEventListener('hashchange', () => PERFIL && rutear());
+
+async function rutear() {
+  const [mod, sub, extra] = location.hash.replace(/^#\/?/, '').split('/');
+  const m = MODULOS.find(x => x.id === mod);
+  window.scrollTo(0, 0);
+  cerrarModal();
+  if (!m || !puede(m)) {
+    const mios = MODULOS.filter(puede);
+    document.getElementById('titulo').textContent = 'Alistamiento CWP';
+    $app.innerHTML = `<p class="nota">${esc(PERFIL.nombre)} · ${esc(ROLES[PERFIL.rol])}</p>
+      <div class="mosaico">${mios.map(x => `<button data-acc="ir" data-ruta="${x.id}"><span>${x.icono}</span>${x.nombre}</button>`).join('')}</div>`;
+    return;
+  }
+  document.getElementById('titulo').textContent = m.nombre;
+  $app.innerHTML = '<p class="cargando">Cargando…</p>';
+  try { await m.f(sub ? decodeURIComponent(sub) : undefined, extra); } catch (e) { console.error(e); $app.innerHTML = `<div class="aviso rojo">No se pudo cargar: ${esc(e.message || e)}</div>`; }
+}
+
+/* =====================================================================
+   ALISTAR (alistador)
+   ===================================================================== */
+async function lineasDe(f) {
+  return q(sb.from('v_avance_linea').select('*').eq('fecha', f).order('cliente').order('referencia'));
+}
+function tarjetaLinea(l, ruta) {
+  return `<li data-acc="ir" data-ruta="${ruta}" style="cursor:pointer"><div class="crece">
+    <b>${esc(l.referencia)}</b> ${chip(l.estado)}<br><span class="nota">${esc(l.cliente || '')} · ${num(l.kits)} kits${l.op ? ' · OP ' + esc(l.op) : ''}${l.estiba ? ' · Estiba ' + esc(l.estiba) : ''}</span>
+    ${barra(l.piezas_montadas, l.piezas_requeridas)}
+    <span class="nota">${num(l.piezas_montadas)} de ${num(l.piezas_requeridas)} piezas${l.piezas_faltan && l.incompletas ? ` · <b style="color:var(--amarillo)">${num(l.piezas_faltan)} faltan</b>` : ''}</span></div><span style="font-size:22px">›</span></li>`;
+}
+async function vAlistar(sub, extra) {
+  if (sub === 'linea') return vLinea(Number(extra));
+  const f = sub || hoyISO();
+  const ls = await lineasDe(f);
+  $app.innerHTML = `<label>Fecha de despacho</label><input id="aFecha" type="date" value="${f}">
+    ${ls.length ? `<ul class="lista" style="margin-top:12px">${ls.map(l => tarjetaLinea(l, 'alistar/linea/' + l.linea_id)).join('')}</ul>`
+      : `<div class="aviso amarillo">No hay plan de despacho para ${fecha(f)}.</div>`}`;
+  document.getElementById('aFecha').onchange = e => location.hash = '#/alistar/' + e.target.value;
+}
+
+async function vLinea(id, soloPend = CACHE.soloPend ?? false) {
+  const [[l], items, m] = await Promise.all([
+    q(sb.from('v_avance_linea').select('*').eq('linea_id', id)),
+    q(sb.from('alistamiento').select('*,pieza(*)').eq('linea_id', id)),
+    maestros()]);
+  if (!l) { $app.innerHTML = '<div class="aviso rojo">Esa línea ya no existe.</div>'; return; }
+  CACHE.linea = {l, items};
+  const ordenParte = Object.fromEntries(m.partes.map(p => [p.nombre, p.orden]));
+  items.sort((a, b) => (ordenParte[a.pieza.parte] ?? 999) - (ordenParte[b.pieza.parte] ?? 999) || a.pieza.num - b.pieza.num);
+  const zonas = Object.fromEntries(m.zonas.map(z => [z.zona_id, z.nombre]));
+  const ver = soloPend ? items.filter(a => a.estado !== 'COMPLETA') : items;
+  let html = `<div class="tarjeta"><b style="font-size:18px">${esc(l.referencia)}</b> ${chip(l.estado)}<br>
+    <span class="nota">${esc(l.cliente || '')} · ${fecha(l.fecha)} · <b>${num(l.kits)} kits</b>${l.op ? ' · OP ' + esc(l.op) : ''}</span>
+    <div class="fila" style="margin-top:8px;align-items:end"><div><label style="margin-top:0">N.º de estiba</label><input id="lEstiba" value="${esc(l.estiba || '')}" placeholder="ej. 12"></div>
+    <button class="boton sec chico" style="flex:0 0 auto;height:48px" data-acc="guardarEstiba" data-id="${id}">Guardar</button></div>
+    <div style="margin-top:10px">${barra(l.piezas_montadas, l.piezas_requeridas)}</div>
+    <span class="nota">${num(l.piezas_montadas)} de ${num(l.piezas_requeridas)} piezas · ${l.pendientes} por revisar · ${l.incompletas} incompletas</span></div>
+    <div class="pestanas"><button class="${!soloPend ? 'activo' : ''}" data-acc="filtroPend" data-v="0" data-id="${id}">Todas (${items.length})</button>
+    <button class="${soloPend ? 'activo' : ''}" data-acc="filtroPend" data-v="1" data-id="${id}">Por montar (${items.filter(a => a.estado !== 'COMPLETA').length})</button>
+    <button data-acc="imprimirLinea">🖨️ Imprimir</button></div>`;
+  if (!items.length) html += `<div class="aviso rojo">Esta referencia no tiene carta de producción cargada. Avise a planeación.</div>`;
+  let parteAct = null;
+  for (const a of ver) {
+    const p = a.pieza;
+    if ((p.parte || 'Sin parte') !== parteAct) { parteAct = p.parte || 'Sin parte'; html += `<div class="grupo">${esc(parteAct)}</div>`; }
+    html += `<div class="pz ${a.estado}">
+      <button class="chulo" data-acc="chulear" data-id="${a.alist_id}" aria-label="Montada completa">${a.estado === 'COMPLETA' ? '✓' : a.estado === 'INCOMPLETA' ? '−' + a.faltan : ''}</button>
+      <div class="crece" data-acc="incompleta" data-id="${a.alist_id}" style="cursor:pointer"><b>${esc(p.nombre || 'Pieza ' + p.num)}</b> <span class="nota">#${p.num}</span><br>
+      <span class="nota">${medidas(p)} · ${num(p.cantidad, 2)} por kit</span>
+      ${a.estado === 'INCOMPLETA' ? `<br><span style="color:#6a5000;font-weight:700">Faltan ${num(a.faltan)} · en ${esc(zonas[a.zona_id] || '?')}</span>` : ''}</div>
+      <div class="cant">${num(a.estado === 'INCOMPLETA' ? a.montadas : a.requeridas)}<small>${a.estado === 'INCOMPLETA' ? 'de ' + num(a.requeridas) : 'piezas'}</small></div></div>`;
+  }
+  if (items.length) html += `<p class="nota">Toque el cuadro para marcar la pieza completa. Toque el nombre si la monta incompleta.</p>`;
+  $app.innerHTML = html;
+}
+ACC.filtroPend = el => { CACHE.soloPend = el.dataset.v === '1'; vLinea(Number(el.dataset.id), CACHE.soloPend); };
+ACC.guardarEstiba = btn => conBoton(btn, async () => {
+  await q(sb.from('plan_linea').update({estiba: val('lEstiba') || null}).eq('linea_id', Number(btn.dataset.id)));
+  toast('Estiba guardada');
+});
+const itemDe = id => CACHE.linea.items.find(a => a.alist_id === Number(id));
+const recargarLinea = () => vLinea(CACHE.linea.l.linea_id, CACHE.soloPend ?? false);
+ACC.chulear = async el => {
+  if (!tengo('ALISTADOR', 'PLANEACION')) return toast('Su rol solo puede consultar', 'alerta');
+  const a = itemDe(el.dataset.id);
+  if (a.estado === 'COMPLETA') {
+    if (!confirm(`¿Quitar el chulo de "${a.pieza.nombre || 'Pieza ' + a.pieza.num}"?`)) return;
+    await rpc('desmarcar_pieza', {p_alist: a.alist_id});
+  } else {
+    await rpc('marcar_pieza', {p_alist: a.alist_id, p_montadas: a.requeridas, p_zona: null, p_nota: null});
+  }
+  recargarLinea();
+};
+ACC.incompleta = async el => {
+  if (!tengo('ALISTADOR', 'PLANEACION')) return;
+  const a = itemDe(el.dataset.id), m = await maestros();
+  abrirModal(`<h3>${esc(a.pieza.nombre || 'Pieza ' + a.pieza.num)}</h3><p class="nota">${esc(a.pieza.parte || '')} · ${medidas(a.pieza)} · Se necesitan <b>${num(a.requeridas)}</b></p>
+    <label>¿Cuántas faltan?</label><input id="iFaltan" type="number" inputmode="numeric" min="1" max="${a.requeridas}" value="${a.estado === 'INCOMPLETA' ? a.faltan : ''}">
+    <label>¿En qué zona están?</label><div class="opciones" id="iZona">${m.zonas.filter(z => z.activa).map(z =>
+      `<button type="button" class="${z.zona_id === a.zona_id ? 'activo' : ''}" data-acc="elegirZona" data-v="${z.zona_id}">${esc(z.nombre)}</button>`).join('')}</div>
+    <label>Nota (opcional)</label><input id="iNota" value="${esc(a.nota || '')}" placeholder="ej. rotas, mal perforadas">
+    <button class="boton" data-acc="guardarIncompleta" data-id="${a.alist_id}">Guardar faltante</button>
+    ${a.estado !== 'PENDIENTE' ? `<button class="boton verde" data-acc="completarDesdeModal" data-id="${a.alist_id}">Ya llegaron todas: completa</button>` : ''}
+    <button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+  setTimeout(() => document.getElementById('iFaltan')?.focus(), 50);
+};
+ACC.elegirZona = el => {
+  document.querySelectorAll('#iZona button').forEach(b => b.classList.toggle('activo', b === el));
+  document.getElementById('iZona').dataset.valor = el.dataset.v;
+};
+ACC.guardarIncompleta = btn => conBoton(btn, async () => {
+  const a = itemDe(btn.dataset.id), faltan = numVal('iFaltan');
+  const zona = document.getElementById('iZona').dataset.valor ?? document.querySelector('#iZona .activo')?.dataset.v;
+  if (!(faltan >= 1 && faltan <= a.requeridas)) return toast(`Escriba cuántas faltan (1 a ${a.requeridas})`, 'alerta');
+  if (!zona) return toast('Escoja la zona donde están', 'alerta');
+  await rpc('marcar_pieza', {p_alist: a.alist_id, p_montadas: a.requeridas - faltan, p_zona: Number(zona), p_nota: val('iNota') || null});
+  cerrarModal(); toast(`Faltante registrado: ${faltan}`); recargarLinea();
+});
+ACC.completarDesdeModal = btn => conBoton(btn, async () => {
+  const a = itemDe(btn.dataset.id);
+  await rpc('marcar_pieza', {p_alist: a.alist_id, p_montadas: a.requeridas, p_zona: null, p_nota: null});
+  cerrarModal(); recargarLinea();
+});
+ACC.imprimirLinea = async () => {
+  const {l, items} = CACHE.linea, m = await maestros();
+  const zonas = Object.fromEntries(m.zonas.map(z => [z.zona_id, z.nombre]));
+  imprimir('Alistamiento ' + l.referencia, `<h1>${esc(l.referencia)} — ${num(l.kits)} kits</h1>
+    <p>${esc(l.cliente || '')} · Despacho ${fecha(l.fecha)}${l.op ? ' · OP ' + esc(l.op) : ''} · Estiba: ${esc(l.estiba || '______')}</p>
+    <table><tr><th class="c">✓</th><th>Parte</th><th>#</th><th>Pieza</th><th>Medidas (cm)</th><th>Requeridas</th><th>Faltan</th><th>Zona</th></tr>
+    ${items.map(a => `<tr><td class="c">${a.estado === 'COMPLETA' ? '✓' : ''}</td><td>${esc(a.pieza.parte || '')}</td><td>${a.pieza.num}</td><td>${esc(a.pieza.nombre || '')}</td>
+    <td>${medidas(a.pieza)}</td><td>${num(a.requeridas)}</td><td>${a.estado === 'INCOMPLETA' ? num(a.faltan) : ''}</td><td>${esc(zonas[a.zona_id] || '')}</td></tr>`).join('')}</table>
+    <p style="margin-top:30px">Alistó: ____________________ &nbsp;&nbsp; Revisó: ____________________</p>`);
+};
+
+/* =====================================================================
+   FALTANTES Y AVANCE
+   ===================================================================== */
+async function vFaltantes(sub) {
+  const f = sub || '';
+  let consulta = sb.from('v_faltantes').select('*').order('zona_orden').order('fecha');
+  if (f) consulta = consulta.eq('fecha', f);
+  const fs = await q(consulta.limit(2000));
+  const porZona = {};
+  fs.forEach(x => (porZona[x.zona || 'Sin zona'] ||= []).push(x));
+  $app.innerHTML = `<label>Fecha de despacho (vacío = todas)</label><input id="fFecha" type="date" value="${f}">
+    <div class="cifras" style="margin:12px 0">${Object.entries(porZona).map(([z, xs]) =>
+      `<div class="cifra"><b>${num(xs.reduce((s, x) => s + x.faltan, 0))}</b><span>piezas en ${esc(z)}</span></div>`).join('') || '<div class="aviso verde">No hay piezas faltantes 🎉</div>'}</div>
+    ${Object.entries(porZona).map(([z, xs]) => `<h3>${esc(z)}</h3><div class="desliza"><table class="tabla">
+      <tr><th>Despacho</th><th>Referencia</th><th>Parte</th><th>Pieza</th><th>Medidas</th><th class="derecha">Faltan</th><th>Nota</th><th>Reportó</th></tr>
+      ${xs.map(x => `<tr><td>${fecha(x.fecha)}</td><td>${esc(x.referencia)}${x.estiba ? ' · E' + esc(x.estiba) : ''}</td><td>${esc(x.parte || '')}</td><td>${esc(x.pieza || '#' + x.num)}</td>
+      <td>${medidas(x)}</td><td class="derecha"><b>${num(x.faltan)}</b></td><td>${esc(x.nota || '')}</td><td>${esc(x.reportado_por || '')} ${fechaHora(x.actualizado)}</td></tr>`).join('')}
+      </table></div>`).join('')}`;
+  document.getElementById('fFecha').onchange = e => location.hash = '#/faltantes/' + e.target.value;
+}
+
+async function vAvance(sub) {
+  const f = sub || hoyISO();
+  const ls = await lineasDe(f);
+  const t = ls.reduce((s, l) => ({r: s.r + l.piezas_requeridas, m: s.m + l.piezas_montadas, k: s.k + l.kits, c: s.c + (l.estado === 'COMPLETA')}), {r: 0, m: 0, k: 0, c: 0});
+  $app.innerHTML = `<label>Fecha de despacho</label><input id="vFecha" type="date" value="${f}">
+    <div class="cifras" style="margin:12px 0"><div class="cifra"><b>${ls.length}</b><span>referencias</span></div><div class="cifra"><b>${num(t.k)}</b><span>kits</span></div>
+    <div class="cifra"><b>${t.c} / ${ls.length}</b><span>referencias completas</span></div><div class="cifra"><b>${t.r ? Math.round(100 * t.m / t.r) : 0}%</b><span>piezas montadas</span></div></div>
+    <ul class="lista">${ls.map(l => tarjetaLinea(l, (tengo('ALISTADOR', 'PLANEACION') ? 'alistar' : 'avance') + '/linea/' + l.linea_id)).join('')}</ul>`;
+  document.getElementById('vFecha').onchange = e => location.hash = '#/avance/' + e.target.value;
+}
+
+/* =====================================================================
+   PLAN DE DESPACHO (planeación)
+   ===================================================================== */
+async function vPlan(sub) {
+  const f = sub || hoyISO();
+  const [ls, m] = await Promise.all([lineasDe(f), maestros()]);
+  $app.innerHTML = `<label>Fecha de despacho</label><input id="pFecha" type="date" value="${f}">
+    <div class="fila"><button class="boton" data-acc="nuevaLinea">+ Agregar referencia</button><button class="boton azul" data-acc="subirPlan">📄 Subir Excel del plan</button></div>
+    <h3>${ls.length} referencias para ${fecha(f)}</h3>
+    <ul class="lista">${ls.map(l => `<li><div class="crece"><b>${esc(l.referencia)}</b> ${chip(l.estado)}<br>
+      <span class="nota">${esc(l.cliente || '')}${l.op ? ' · OP ' + esc(l.op) : ''} · ${num(l.piezas_requeridas)} piezas</span></div>
+      <input class="kitsLinea" data-id="${l.linea_id}" type="number" value="${l.kits}" style="width:80px;padding:8px" aria-label="Kits">
+      <button class="boton chico" data-acc="guardarKits" data-id="${l.linea_id}">✔</button>
+      <button class="boton rojo chico" data-acc="borrarLinea" data-id="${l.linea_id}">✘</button></li>`).join('')}</ul>
+    ${!m.referencias.length ? '<div class="aviso rojo">Todavía no hay cartas cargadas. Cárguelas en "Cartas de producción".</div>' : ''}`;
+  document.getElementById('pFecha').onchange = e => location.hash = '#/plan/' + e.target.value;
+}
+async function planDe(f, cliente) {
+  let qy = sb.from('plan_despacho').select('plan_id').eq('fecha', f);
+  qy = cliente ? qy.eq('cliente', cliente) : qy.is('cliente', null);
+  const [p] = await q(qy.limit(1));
+  if (p) return p.plan_id;
+  const [n] = await q(sb.from('plan_despacho').insert({fecha: f, cliente: cliente || null}).select('plan_id'));
+  return n.plan_id;
+}
+const opcionesRef = refs => refs.filter(r => r.activa).map(r => `<option value="${r.referencia_id}">${esc(r.nombre)}${r.codigo ? ' · ' + esc(r.codigo) : ''}</option>`).join('');
+ACC.nuevaLinea = async () => {
+  const m = await maestros();
+  abrirModal(`<h3>Agregar al plan del ${fecha(val('pFecha'))}</h3>
+    <label>Buscar referencia</label><input id="nlBuscar" placeholder="ej. fox 1,40">
+    <select id="nlRef" size="8" style="margin-top:6px">${opcionesRef(m.referencias)}</select>
+    <div class="fila"><div><label>Kits</label><input id="nlKits" type="number" inputmode="numeric"></div><div><label>OP / pedido (opcional)</label><input id="nlOp"></div></div>
+    <button class="boton" data-acc="guardarLinea">Agregar</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+  document.getElementById('nlBuscar').oninput = e => {
+    const t = norm(e.target.value).split(' ');
+    document.getElementById('nlRef').innerHTML = opcionesRef(m.referencias.filter(r => t.every(w => norm(r.nombre + ' ' + (r.codigo || '')).includes(w))));
+  };
+};
+ACC.guardarLinea = btn => conBoton(btn, async () => {
+  const m = await maestros(), rid = Number(val('nlRef')), kits = numVal('nlKits');
+  if (!rid) return toast('Escoja la referencia', 'alerta');
+  if (!(kits > 0)) return toast('Escriba los kits', 'alerta');
+  const r = m.referencias.find(x => x.referencia_id === rid);
+  const pid = await planDe(val('pFecha'), r.cliente);
+  await q(sb.from('plan_linea').insert({plan_id: pid, referencia_id: rid, kits: Math.round(kits), op: val('nlOp') || null}));
+  cerrarModal(); toast('Referencia agregada'); vPlan(val('pFecha'));
+});
+ACC.guardarKits = btn => conBoton(btn, async () => {
+  const k = Number(document.querySelector(`.kitsLinea[data-id="${btn.dataset.id}"]`).value);
+  if (!(k > 0)) return toast('Kits inválidos', 'alerta');
+  await q(sb.from('plan_linea').update({kits: Math.round(k)}).eq('linea_id', Number(btn.dataset.id)));
+  toast('Kits actualizados: el listado se recalculó'); vPlan(val('pFecha'));
+});
+ACC.borrarLinea = btn => conBoton(btn, async () => {
+  if (!confirm('¿Quitar esta referencia del plan? Se borra también lo que se haya chuleado.')) return;
+  await q(sb.from('plan_linea').delete().eq('linea_id', Number(btn.dataset.id)));
+  toast('Referencia quitada'); vPlan(val('pFecha'));
+});
+
+/* --- subir el Excel del plan --- */
+function leerExcel(file) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = e => { try { res(XLSX.read(e.target.result, {type: 'array'})); } catch (x) { rej(x); } };
+    r.onerror = rej; r.readAsArrayBuffer(file);
+  });
+}
+function filasConEncabezado(ws, pistas) {
+  const rows = XLSX.utils.sheet_to_json(ws, {header: 1, defval: ''});
+  for (let i = 0; i < Math.min(rows.length, 25); i++) {
+    const h = rows[i].map(norm);
+    const idx = {};
+    for (const [k, rx] of Object.entries(pistas)) idx[k] = h.findIndex(c => rx.test(c));
+    if (idx.cantidad >= 0 && (idx.codigo >= 0 || idx.referencia >= 0)) return {idx, filas: rows.slice(i + 1)};
+  }
+  return null;
+}
+ACC.subirPlan = () => {
+  abrirModal(`<h3>Subir plan de despacho del ${fecha(val('pFecha'))}</h3>
+  <p class="nota">El Excel debe tener una columna de <b>código</b> o <b>referencia</b> y una de <b>cantidad</b> (kits). Opcionales: <b>cliente</b> y <b>OP</b>. Se lee la primera hoja.</p>
+  <input id="plArchivo" type="file" accept=".xlsx,.xls,.csv"><div id="plVista"></div>
+  <button class="boton sec" data-acc="cerrar">Cerrar</button>`);
+  document.getElementById('plArchivo').onchange = previsualizarPlan;
+};
+async function previsualizarPlan(e) {
+  const m = await maestros(true);
+  const wb = await leerExcel(e.target.files[0]);
+  const r = filasConEncabezado(wb.Sheets[wb.SheetNames[0]], {codigo: /^cod|codigo|item/, referencia: /referencia|descrip|producto|nombre/, cantidad: /cant|kits|unid/, cliente: /cliente/, op: /^op$|orden|pedido/});
+  if (!r) return toast('No encontré las columnas de referencia/código y cantidad', 'error', 7000);
+  const porCodigo = Object.fromEntries(m.referencias.filter(x => x.codigo).map(x => [norm(x.codigo), x]));
+  const porNombre = Object.fromEntries(m.referencias.map(x => [norm(x.nombre), x]));
+  const lineas = r.filas.map(f => {
+    const cod = r.idx.codigo >= 0 ? String(f[r.idx.codigo]).trim() : '', nom = r.idx.referencia >= 0 ? String(f[r.idx.referencia]).trim() : '';
+    const cant = Number(String(f[r.idx.cantidad]).replace(',', '.'));
+    if (!(cant > 0) || (!cod && !nom)) return null;
+    const ref = porCodigo[norm(cod)] || porNombre[norm(nom)] || null;
+    return {cod, nom, cant: Math.round(cant), ref, cliente: r.idx.cliente >= 0 ? String(f[r.idx.cliente]).trim() : '', op: r.idx.op >= 0 ? String(f[r.idx.op]).trim() : ''};
+  }).filter(Boolean);
+  CACHE.planExcel = lineas;
+  document.getElementById('plVista').innerHTML = `<h3>${lineas.length} líneas leídas</h3>
+    <div class="desliza"><table class="tabla"><tr><th>En el Excel</th><th>Kits</th><th>Referencia en la app</th></tr>
+    ${lineas.map((x, i) => `<tr><td>${esc(x.cod)} ${esc(x.nom)}</td><td>${x.cant}</td><td><select class="plRef" data-i="${i}" style="padding:6px;font-size:14px">
+      <option value="">— No cargar —</option>${opcionesRef(m.referencias).replace(`value="${x.ref?.referencia_id}"`, `value="${x.ref?.referencia_id}" selected`)}</select></td></tr>`).join('')}</table></div>
+    <p class="nota">Revise las que quedaron en "No cargar": escoja la referencia correcta o déjelas así si no se despachan.</p>
+    <button class="boton" data-acc="cargarPlanExcel">Cargar al plan</button>`;
+}
+ACC.cargarPlanExcel = btn => conBoton(btn, async () => {
+  const m = await maestros(), f = val('pFecha');
+  let n = 0;
+  for (const s of document.querySelectorAll('.plRef')) {
+    if (!s.value) continue;
+    const x = CACHE.planExcel[Number(s.dataset.i)], ref = m.referencias.find(r => r.referencia_id === Number(s.value));
+    const pid = await planDe(f, x.cliente || ref.cliente);
+    await q(sb.from('plan_linea').insert({plan_id: pid, referencia_id: ref.referencia_id, kits: x.cant, op: x.op || null}));
+    n++;
+  }
+  cerrarModal(); toast(`${n} referencias cargadas al plan`); vPlan(f);
+});
+
+/* =====================================================================
+   CARTAS DE PRODUCCIÓN (piezas por kit)
+   ===================================================================== */
+async function vCartas(sub) {
+  if (sub) return vCarta(Number(sub));
+  const m = await maestros(true);
+  const conteo = {};
+  (await todo('pieza', 'referencia_id,nombre,parte')).forEach(p => {
+    const c = conteo[p.referencia_id] ||= {n: 0, sin: 0}; c.n++; if (!p.nombre || !p.parte) c.sin++;
+  });
+  $app.innerHTML = `<div class="fila"><button class="boton" data-acc="subirCartas">📄 Subir cartas (Excel)</button><button class="boton sec" data-acc="bajarPlantilla">Descargar plantilla</button></div>
+    <label>Buscar</label><input id="cBuscar" placeholder="nombre o código">
+    <ul class="lista" id="cLista" style="margin-top:10px">${m.referencias.map(r => `<li data-acc="ir" data-ruta="cartas/${r.referencia_id}" data-t="${esc(norm(r.nombre + ' ' + (r.codigo || '')))}" style="cursor:pointer">
+      <div class="crece"><b>${esc(r.nombre)}</b>${r.activa ? '' : ' <span class="chip gris">inactiva</span>'}<br><span class="nota">${esc(r.cliente || '')}${r.codigo ? ' · ' + esc(r.codigo) : ''} · ${conteo[r.referencia_id]?.n || 0} piezas
+      ${conteo[r.referencia_id]?.sin ? ` · <b style="color:var(--rojo)">${conteo[r.referencia_id].sin} sin nombre o parte</b>` : ''}</span></div><span>›</span></li>`).join('')}</ul>`;
+  document.getElementById('cBuscar').oninput = e => {
+    const t = norm(e.target.value).split(' ');
+    document.querySelectorAll('#cLista li').forEach(li => li.style.display = t.every(w => li.dataset.t.includes(w)) ? '' : 'none');
+  };
+}
+async function vCarta(id) {
+  const m = await maestros();
+  const r = m.referencias.find(x => x.referencia_id === id);
+  const ps = await q(sb.from('pieza').select('*').eq('referencia_id', id).order('num'));
+  const optPartes = sel => `<option value="">—</option>` + m.partes.map(p => `<option ${p.nombre === sel ? 'selected' : ''}>${esc(p.nombre)}</option>`).join('');
+  $app.innerHTML = `<div class="tarjeta"><b style="font-size:18px">${esc(r.nombre)}</b><br><span class="nota">${esc(r.cliente || '')}${r.codigo ? ' · código ' + esc(r.codigo) : ''}${r.version_carta ? ' · carta ' + esc(r.version_carta) : ''}</span>
+    <div class="fila"><div><label>Código del cliente</label><input id="crCodigo" value="${esc(r.codigo || '')}"></div><div><label>Cliente</label><select id="crCliente"><option value="">—</option>${CLIENTES.map(c => `<option ${c === r.cliente ? 'selected' : ''}>${c}</option>`).join('')}</select></div></div>
+    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="crActiva" ${r.activa ? 'checked' : ''}> Activa</label>
+    <button class="boton sec" data-acc="guardarRef" data-id="${id}">Guardar datos de la referencia</button></div>
+    <h3>${ps.length} piezas por kit · ${num(ps.reduce((s, p) => s + Number(p.cantidad), 0))} unidades</h3>
+    <div class="desliza"><table class="tabla"><tr><th>#</th><th>Nombre de la pieza</th><th>Parte</th><th>Medidas (cm)</th><th>Cant./kit</th></tr>
+    ${ps.map(p => `<tr><td>${p.num}</td><td><input class="pzNom" data-id="${p.pieza_id}" value="${esc(p.nombre || '')}" style="min-width:170px;padding:6px;font-size:14px"></td>
+      <td><select class="pzParte" data-id="${p.pieza_id}" style="padding:6px;font-size:14px">${optPartes(p.parte)}</select></td>
+      <td>${medidas(p)}</td><td><input class="pzCant" data-id="${p.pieza_id}" value="${Number(p.cantidad)}" style="width:70px;padding:6px;font-size:14px"></td></tr>`).join('')}</table></div>
+    <button class="boton" data-acc="guardarPiezas" data-id="${id}">Guardar piezas</button>
+    <p class="nota">Si cambia la cantidad por kit, los planes ya cargados no se recalculan solos: abra el plan y vuelva a guardar los kits.</p>`;
+}
+ACC.guardarRef = btn => conBoton(btn, async () => {
+  await q(sb.from('referencia').update({codigo: val('crCodigo') || null, cliente: val('crCliente') || null, activa: document.getElementById('crActiva').checked}).eq('referencia_id', Number(btn.dataset.id)));
+  CACHE.m = null; toast('Referencia actualizada');
+});
+ACC.guardarPiezas = btn => conBoton(btn, async () => {
+  for (const i of document.querySelectorAll('.pzNom')) {
+    const id = Number(i.dataset.id);
+    const cant = Number(document.querySelector(`.pzCant[data-id="${id}"]`).value.replace(',', '.'));
+    if (!(cant > 0)) return toast('Hay una cantidad inválida', 'alerta');
+    await q(sb.from('pieza').update({nombre: i.value.trim() || null, parte: document.querySelector(`.pzParte[data-id="${id}"]`).value || null, cantidad: cant}).eq('pieza_id', id));
+  }
+  toast('Piezas guardadas');
+});
+const COLS_CARTA = ['Codigo referencia', 'Referencia', 'Cliente', 'Version carta', '#', 'Pieza', 'Parte', 'Espesor cm', 'Ancho cm', 'Largo cm', 'Cantidad por kit'];
+ACC.bajarPlantilla = () => {
+  const ws = XLSX.utils.aoa_to_sheet([COLS_CARTA, ['7046784', 'Cama Fox 1,40 Natural', 'MUEBLES TAMARA', '2026-12', 1, 'Pata cabecero', 'Cabecero', 3.5, 14, 86.7, 2]]);
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Cartas'); XLSX.writeFile(wb, 'Plantilla cartas alistamiento.xlsx');
+};
+ACC.subirCartas = () => {
+  abrirModal(`<h3>Subir cartas de producción</h3><p class="nota">Use la plantilla: una fila por pieza. Si la referencia ya existe, sus piezas se reemplazan por las del archivo.</p>
+    <input id="caArchivo" type="file" accept=".xlsx,.xls"><div id="caVista"></div><button class="boton sec" data-acc="cerrar">Cerrar</button>`);
+  document.getElementById('caArchivo').onchange = async e => {
+    const wb = await leerExcel(e.target.files[0]);
+    const filas = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {defval: ''});
+    const g = {};
+    for (const f of filas) {
+      const k = String(f['Referencia']).trim(); if (!k) continue;
+      (g[k] ||= {codigo: String(f['Codigo referencia']).trim() || null, nombre: k, cliente: String(f['Cliente']).trim() || null, version_carta: String(f['Version carta']).trim() || null, piezas: []})
+        .piezas.push({num: Number(f['#']), nombre: String(f['Pieza']).trim() || null, parte: String(f['Parte']).trim() || null,
+          espesor: Number(f['Espesor cm']) || null, ancho: Number(f['Ancho cm']) || null, largo: Number(f['Largo cm']) || null, cantidad: Number(f['Cantidad por kit'])});
+    }
+    CACHE.cartasExcel = Object.values(g);
+    const malas = CACHE.cartasExcel.flatMap(r => r.piezas.filter(p => !(p.num > 0) || !(p.cantidad > 0)).map(() => r.nombre));
+    document.getElementById('caVista').innerHTML = `<div class="aviso ${malas.length ? 'rojo' : 'verde'}">${CACHE.cartasExcel.length} referencias · ${CACHE.cartasExcel.reduce((s, r) => s + r.piezas.length, 0)} piezas
+      ${malas.length ? `<br>${malas.length} filas sin # o sin cantidad (se omiten)` : ''}</div><button class="boton" data-acc="cargarCartas">Cargar</button>`;
+  };
+};
+ACC.cargarCartas = btn => conBoton(btn, async () => {
+  const m = await maestros(true), partes = new Set(m.partes.map(p => p.nombre));
+  const nuevas = [...new Set(CACHE.cartasExcel.flatMap(r => r.piezas.map(p => p.parte)).filter(p => p && !partes.has(p)))];
+  if (nuevas.length) await q(sb.from('parte').insert(nuevas.map(n => ({nombre: n}))));
+  for (const r of CACHE.cartasExcel) {
+    const {piezas, ...datos} = r;
+    const [ref] = await q(sb.from('referencia').upsert(datos, {onConflict: 'nombre'}).select('referencia_id'));
+    const ok = piezas.filter(p => p.num > 0 && p.cantidad > 0).map(p => ({...p, referencia_id: ref.referencia_id}));
+    await q(sb.from('pieza').upsert(ok, {onConflict: 'referencia_id,num'}));
+    const nums = ok.map(p => p.num);
+    if (nums.length) await q(sb.from('pieza').delete().eq('referencia_id', ref.referencia_id).not('num', 'in', `(${nums.join(',')})`));
+  }
+  cerrarModal(); CACHE.m = null; toast('Cartas cargadas'); vCartas();
+});
+
+/* =====================================================================
+   CONFIGURACIÓN (administradora)
+   ===================================================================== */
+async function vConfig(sub = 'usuarios') {
+  const t = pestanas([['usuarios', 'Usuarios'], ['zonas', 'Zonas'], ['partes', 'Partes']], sub, 'config');
+  const m = await maestros(true);
+  if (sub === 'zonas' || sub === 'partes') {
+    const lista = sub === 'zonas' ? m.zonas : m.partes;
+    $app.innerHTML = t + `<div class="fila"><input id="nuevoNombre" placeholder="Nueva ${sub === 'zonas' ? 'zona' : 'parte'}"><button class="boton chico" style="flex:0 0 auto" data-acc="agregarMaestro" data-t="${sub}">Agregar</button></div>
+      <ul class="lista" style="margin-top:10px">${lista.map(x => `<li><div class="crece"><b>${esc(x.nombre)}</b></div>
+      ${sub === 'zonas' ? `<label style="margin:0;display:flex;gap:6px;align-items:center"><input type="checkbox" class="zAct" data-id="${x.zona_id}" ${x.activa ? 'checked' : ''}>Activa</label>` : ''}</li>`).join('')}</ul>`;
+    document.querySelectorAll('.zAct').forEach(c => c.onchange = async () => { await q(sb.from('zona').update({activa: c.checked}).eq('zona_id', Number(c.dataset.id))); CACHE.m = null; toast('Zona actualizada'); });
+    return;
+  }
+  const u = await q(sb.from('perfiles').select('*').order('creado'));
+  $app.innerHTML = t + `<button class="boton" data-acc="crearUsuario">+ Crear usuario para un operario</button>
+    <p class="nota">Las personas sin rol no ven nada. Para quitar el acceso, desmarque "Activo".</p>
+    <ul class="lista">${u.map(x => `<li><div class="crece"><b>${esc(x.nombre)}</b> · <span class="nota">usuario: ${esc(x.usuario)}</span>
+    <div class="fila" style="margin-top:6px"><select class="uRol" data-id="${x.id}"><option value="">Sin rol</option>${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${x.rol === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+    <label style="flex:0 0 auto;margin:0;display:flex;gap:6px;align-items:center"><input type="checkbox" class="uAct" data-id="${x.id}" ${x.activo ? 'checked' : ''}>Activo</label></div></div>
+    <button class="boton chico" data-acc="guardarUsuario" data-id="${x.id}">Guardar</button></li>`).join('')}</ul>`;
+}
+ACC.agregarMaestro = btn => conBoton(btn, async () => {
+  if (!val('nuevoNombre')) return;
+  await q(sb.from(btn.dataset.t === 'zonas' ? 'zona' : 'parte').insert({nombre: val('nuevoNombre')}));
+  CACHE.m = null; vConfig(btn.dataset.t);
+});
+ACC.guardarUsuario = btn => conBoton(btn, async () => {
+  const id = btn.dataset.id;
+  await q(sb.from('perfiles').update({rol: document.querySelector(`.uRol[data-id="${id}"]`).value || null, activo: document.querySelector(`.uAct[data-id="${id}"]`).checked}).eq('id', id));
+  toast('Usuario actualizado');
+});
+ACC.crearUsuario = () => abrirModal(`<h3>Crear usuario</h3><label>Nombre completo</label><input id="cuNombre"><label>Usuario (para entrar)</label><input id="cuUsuario" autocapitalize="none" placeholder="ej. juan.perez">
+  <label>Contraseña inicial (mínimo 6)</label><input id="cuClave"><label>Rol</label><select id="cuRol">${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${k === 'ALISTADOR' ? 'selected' : ''}>${v}</option>`).join('')}</select>
+  <button class="boton" data-acc="guardarNuevoUsuario">Crear</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+ACC.guardarNuevoUsuario = btn => conBoton(btn, async () => {
+  if (!val('cuNombre') || !val('cuUsuario') || val('cuClave').length < 6) return toast('Complete nombre, usuario y contraseña de 6+ caracteres', 'alerta');
+  const tmp = supabase.createClient(C.SUPABASE_URL, C.SUPABASE_ANON_KEY, {auth: {persistSession: false, autoRefreshToken: false, storageKey: 'tmp-alta'}});
+  const {error} = await tmp.auth.signUp({email: emailDe(val('cuUsuario')), password: val('cuClave'), options: {data: {nombre: val('cuNombre')}}});
+  if (error) return toast(error.message.includes('registered') ? 'Ese usuario ya existe' : error.message, 'error');
+  const usuario = emailDe(val('cuUsuario')).split('@')[0];
+  await q(sb.from('perfiles').update({rol: val('cuRol')}).eq('usuario', usuario));
+  cerrarModal(); toast(`Usuario creado: "${usuario}"`, 'ok', 8000); vConfig('usuarios');
+});
+
+/* ---------- arranque ---------- */
+if (!C.SUPABASE_URL || C.SUPABASE_URL.startsWith('PEGAR')) {
+  $app.innerHTML = '<div class="aviso rojo">Falta configurar la conexión a Supabase en config.js</div>';
+} else {
+  iniciar();
+}
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
