@@ -61,6 +61,9 @@ function pestanas(lista, activa, prefijo) {
     `<button class="${id === activa ? 'activo' : ''}" data-acc="ir" data-ruta="${prefijo}/${id}">${txt}</button>`).join('')}</div>`;
 }
 const chip = s => `<span class="chip ${esc(s)}">${esc(s)}</span>`;
+const pct = (a, b) => b ? Math.floor(100 * a / b) : 0;
+const colorPct = p => p >= 100 ? 'var(--verde)' : p >= 50 ? 'var(--azul)' : 'var(--amarillo)';
+const bigPct = (a, b) => `<div class="pct" style="color:${colorPct(pct(a, b))}">${pct(a, b)}%</div>`;
 const barra = (a, b) => `<div class="barra-avance"><div style="width:${b ? Math.round(100 * a / b) : 0}%"></div></div>`;
 
 async function maestros(forzar = false) {
@@ -171,7 +174,7 @@ async function lineasDe(f) {
   return q(sb.from('v_avance_linea').select('*').eq('fecha', f).order('cliente').order('referencia'));
 }
 function tarjetaLinea(l, ruta) {
-  return `<li data-acc="ir" data-ruta="${ruta}" style="cursor:pointer"><div class="crece">
+  return `<li data-acc="ir" data-ruta="${ruta}" style="cursor:pointer">${bigPct(l.piezas_montadas, l.piezas_requeridas)}<div class="crece">
     <b>${esc(l.referencia)}</b> ${chip(l.estado)}<br><span class="nota">${esc(l.cliente || '')} · ${num(l.kits)} kits${l.op ? ' · OP ' + esc(l.op) : ''}${l.estiba ? ' · Estiba ' + esc(l.estiba) : ''}</span>
     ${barra(l.piezas_montadas, l.piezas_requeridas)}
     <span class="nota">${num(l.piezas_montadas)} de ${num(l.piezas_requeridas)} piezas${l.piezas_faltan && l.incompletas ? ` · <b style="color:var(--amarillo)">${num(l.piezas_faltan)} faltan</b>` : ''}</span></div><span style="font-size:22px">›</span></li>`;
@@ -180,10 +183,14 @@ async function vAlistar(sub, extra) {
   if (sub === 'linea') return vLinea(Number(extra));
   const f = sub || hoyISO();
   const ls = await lineasDe(f);
+  const tr = ls.reduce((s, l) => s + l.piezas_requeridas, 0), tm = ls.reduce((s, l) => s + l.piezas_montadas, 0);
   $app.innerHTML = `<label>Fecha de despacho</label><input id="aFecha" type="date" value="${f}">
+    ${ls.length ? `<div class="tarjeta" style="margin-top:12px;display:flex;gap:14px;align-items:center">${bigPct(tm, tr)}<div class="crece" style="flex:1"><b>Avance del despacho</b>${barra(tm, tr)}<span class="nota">${num(tm)} de ${num(tr)} piezas · ${ls.filter(l => l.estado === 'COMPLETA').length} de ${ls.length} referencias completas</span></div></div>` : ''}
     ${ls.length ? `<ul class="lista" style="margin-top:12px">${ls.map(l => tarjetaLinea(l, 'alistar/linea/' + l.linea_id)).join('')}</ul>`
       : `<div class="aviso amarillo">No hay plan de despacho para ${fecha(f)}.</div>`}`;
   document.getElementById('aFecha').onchange = e => location.hash = '#/alistar/' + e.target.value;
+  clearTimeout(CACHE.refresco);
+  CACHE.refresco = setTimeout(() => { if (/^#\/alistar(\/\d{4}|$)/.test(location.hash)) vAlistar(sub); }, 20000);
 }
 
 async function vLinea(id, soloPend = CACHE.soloPend ?? false) {
@@ -197,7 +204,7 @@ async function vLinea(id, soloPend = CACHE.soloPend ?? false) {
   items.sort((a, b) => (ordenParte[a.pieza.parte] ?? 999) - (ordenParte[b.pieza.parte] ?? 999) || a.pieza.num - b.pieza.num);
   const zonas = Object.fromEntries(m.zonas.map(z => [z.zona_id, z.nombre]));
   const ver = soloPend ? items.filter(a => a.estado !== 'COMPLETA') : items;
-  let html = `<div class="tarjeta"><b style="font-size:18px">${esc(l.referencia)}</b> ${chip(l.estado)}<br>
+  let html = `<div class="tarjeta"><div style="display:flex;gap:12px;align-items:center">${bigPct(l.piezas_montadas, l.piezas_requeridas)}<div style="flex:1"><b style="font-size:18px">${esc(l.referencia)}</b> ${chip(l.estado)}</div></div>
     <span class="nota">${esc(l.cliente || '')} · ${fecha(l.fecha)} · <b>${num(l.kits)} kits</b>${l.op ? ' · OP ' + esc(l.op) : ''}</span>
     <div class="fila" style="margin-top:8px;align-items:end"><div><label style="margin-top:0">N.º de estiba</label><input id="lEstiba" value="${esc(l.estiba || '')}" placeholder="ej. 12"></div>
     <button class="boton sec chico" style="flex:0 0 auto;height:48px" data-acc="guardarEstiba" data-id="${id}">Guardar</button></div>
@@ -307,9 +314,11 @@ async function vAvance(sub) {
   const t = ls.reduce((s, l) => ({r: s.r + l.piezas_requeridas, m: s.m + l.piezas_montadas, k: s.k + l.kits, c: s.c + (l.estado === 'COMPLETA')}), {r: 0, m: 0, k: 0, c: 0});
   $app.innerHTML = `<label>Fecha de despacho</label><input id="vFecha" type="date" value="${f}">
     <div class="cifras" style="margin:12px 0"><div class="cifra"><b>${ls.length}</b><span>referencias</span></div><div class="cifra"><b>${num(t.k)}</b><span>kits</span></div>
-    <div class="cifra"><b>${t.c} / ${ls.length}</b><span>referencias completas</span></div><div class="cifra"><b>${t.r ? Math.round(100 * t.m / t.r) : 0}%</b><span>piezas montadas</span></div></div>
+    <div class="cifra"><b>${t.c} / ${ls.length}</b><span>referencias completas</span></div><div class="cifra"><b style="color:${colorPct(pct(t.m, t.r))}">${pct(t.m, t.r)}%</b><span>avance del despacho</span></div></div>
     <ul class="lista">${ls.map(l => tarjetaLinea(l, (tengo('ALISTADOR', 'PLANEACION') ? 'alistar' : 'avance') + '/linea/' + l.linea_id)).join('')}</ul>`;
   document.getElementById('vFecha').onchange = e => location.hash = '#/avance/' + e.target.value;
+  clearTimeout(CACHE.refresco);
+  CACHE.refresco = setTimeout(() => { if (location.hash.startsWith('#/avance')) vAvance(f); }, 20000);
 }
 
 /* =====================================================================
