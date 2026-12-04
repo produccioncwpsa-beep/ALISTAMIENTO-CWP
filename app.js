@@ -186,7 +186,7 @@ document.getElementById('btnAvisos').onclick = async () => {
   revisarAvisos(true);
 };
 const TABLAS_RESPALDO = [['referencia', 'referencia_id'], ['pieza', 'pieza_id'], ['referencia_codigo', 'codigo'], ['plan_despacho', 'plan_id'], ['plan_linea', 'linea_id'],
-  ['alistamiento', 'alist_id'], ['alistamiento_log', 'log_id'], ['aviso', 'aviso_id'], ['zona', 'zona_id'], ['parte', 'nombre'], ['perfiles', 'id']];
+  ['alistamiento', 'alist_id'], ['alistamiento_log', 'log_id'], ['aviso', 'aviso_id'], ['remision', 'remision_id'], ['remision_linea', 'remision_id'], ['parametro', 'clave'], ['zona', 'zona_id'], ['parte', 'nombre'], ['perfiles', 'id']];
 async function leerTodo(tabla, orden) {
   const filas = [];
   for (let desde = 0; ; desde += 1000) {
@@ -1170,7 +1170,7 @@ async function vConfig(sub = 'usuarios') {
     const ult = LS.get('ultimoRespaldo');
     const dias = ult ? Math.floor((Date.now() - Number(ult)) / 86400000) : null;
     $app.innerHTML = t + `<div class="tarjeta"><h3>Respaldo de la información</h3>
-      <p>Descarga un Excel con toda la información de la app: cartas, piezas, códigos, planes, alistamientos, novedades, avisos, zonas, partes y usuarios (una hoja por tabla).</p>
+      <p>Descarga un Excel con toda la información de la app: cartas, piezas, códigos, planes, alistamientos, novedades, avisos, remisiones (con OC y tiempos de despacho), consecutivo, zonas, partes y usuarios (una hoja por tabla).</p>
       <p class="nota">${ult ? `Último respaldo desde este equipo: <b>${fechaHora(new Date(Number(ult)).toISOString())}</b> (hace ${dias} día${dias === 1 ? '' : 's'})` : 'Todavía no se ha descargado ningún respaldo desde este equipo.'}</p>
       ${dias === null || dias >= 7 ? '<div class="aviso amarillo">Se recomienda descargar un respaldo cada semana y guardarlo en el disco externo o en Drive.</div>' : ''}
       <button class="boton" data-acc="respaldo">💾 Descargar respaldo ahora</button>
