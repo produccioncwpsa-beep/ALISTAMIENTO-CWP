@@ -223,6 +223,7 @@ const MODULOS = [
   {id: 'plan', nombre: 'Plan de despacho', icono: '🗓️', roles: ['PLANEACION'], f: vPlan},
   {id: 'faltantes', nombre: 'Faltantes por zona', icono: '⚠️', roles: ['ALISTADOR', 'PLANEACION', 'PRODUCCION', 'CONSULTA'], f: vFaltantes},
   {id: 'tablero', nombre: 'Tablero de alistamiento', icono: '🖥️', roles: ['ALISTADOR', 'PLANEACION', 'PRODUCCION', 'CONSULTA'], f: vTablero},
+  {id: 'remisiones', nombre: 'Remisiones de despacho', icono: '🚚', roles: ['ALISTADOR', 'PLANEACION', 'CONSULTA'], f: vRemisiones},
   {id: 'avance', nombre: 'Avance del día', icono: '📊', roles: ['PLANEACION', 'PRODUCCION', 'CONSULTA'], f: vAvance},
   {id: 'cartas', nombre: 'Cartas de producción', icono: '📐', roles: ['PLANEACION'], f: vCartas},
   {id: 'config', nombre: 'Configuración', icono: '⚙️', roles: ['ADMIN'], f: vConfig},
@@ -278,6 +279,7 @@ async function vAlistar(sub, extra, extra2) {
   const ls = await lineasDe(f);
   const tr = ls.reduce((s, l) => s + l.piezas_requeridas, 0), tm = ls.reduce((s, l) => s + l.piezas_montadas, 0);
   $app.innerHTML = `<label>Fecha de despacho</label><input id="aFecha" type="date" value="${f}">
+    ${ls.length && ls.some(l => l.estado === 'COMPLETA') ? `<button class="boton sec" style="margin-top:10px" data-acc="ir" data-ruta="remisiones/${f}">🚚 Remisiones de despacho del día</button>` : ''}
     ${ls.length ? `<div class="tarjeta" style="margin-top:12px;display:flex;gap:14px;align-items:center">${bigPct(tm, tr)}<div class="crece" style="flex:1"><b>Avance del despacho</b>${barra(tm, tr)}<span class="nota">${num(tm)} de ${num(tr)} piezas · ${ls.filter(l => l.estado === 'COMPLETA').length} de ${ls.length} referencias completas</span></div></div>` : ''}
     ${ls.length ? `<ul class="lista" style="margin-top:12px">${Object.entries(ls.reduce((g, l) => ((g[familia(l.referencia)] ||= []).push(l), g), {})).map(([fam, xs]) =>
         xs.length > 1 ? tarjetaFamilia(fam, xs, f) : tarjetaLinea(xs[0], 'alistar/linea/' + xs[0].linea_id)).join('')}</ul>
@@ -450,6 +452,153 @@ ACC.cargarPlanos = btn => conBoton(btn, async () => {
   }
   CACHE.m = null; cerrarModal(); toast(`${n} planos subidos`); vCartas();
 });
+/* =====================================================================
+   REMISIONES DE DESPACHO: una por cliente y día con lo que está al 100 %
+   ===================================================================== */
+async function parametros() {
+  const xs = await q(sb.from('parametro').select('*'));
+  return Object.fromEntries(xs.map(x => [x.clave, x.valor]));
+}
+ACC.guardarConsecutivo = btn => conBoton(btn, async () => {
+  const sig = val('cfSig');
+  if (!/^\d+$/.test(sig)) return toast('El siguiente número debe ser solo dígitos', 'alerta');
+  await q(sb.from('parametro').upsert([{clave: 'remision_prefijo', valor: val('cfPref')}, {clave: 'remision_siguiente', valor: sig}]));
+  toast('Consecutivo guardado'); vConfig('remision');
+});
+async function vRemisiones(sub) {
+  const f = sub || hoyISO();
+  const ls = await lineasDe(f);
+  const rl = ls.length ? await q(sb.from('remision_linea').select('linea_id,remision(*)').in('linea_id', ls.map(l => l.linea_id))) : [];
+  const remDe = {}; const rems = {};
+  for (const x of rl) { if (!x.remision) continue; rems[x.remision.remision_id] = x.remision; if (!x.remision.anulada) remDe[x.linea_id] = x.remision; }
+  const lineasRem = id => rl.filter(x => x.remision?.remision_id === id).map(x => x.linea_id);
+  const grupos = Object.entries(ls.reduce((g, l) => ((g[l.cliente || 'SIN CLIENTE'] ||= []).push(l), g), {}));
+  CACHE.rem = {f, ls, remDe};
+  $app.innerHTML = `<label>Fecha de despacho</label><input id="rFecha" type="date" value="${f}">
+    ${!grupos.length ? `<div class="aviso amarillo" style="margin-top:12px">No hay plan de despacho para ${fecha(f)}.</div>` : ''}
+    ${grupos.map(([cli, xs]) => {
+      const listas = xs.filter(l => l.estado === 'COMPLETA' && !remDe[l.linea_id]);
+      const faltan = xs.filter(l => l.estado !== 'COMPLETA');
+      const susRems = Object.values(rems).filter(r => lineasRem(r.remision_id).some(id => xs.find(l => l.linea_id === id)));
+      return `<div class="tarjeta" style="margin-top:12px"><h3 style="margin:0 0 6px">${esc(cli)}</h3>
+        <ul class="lista">${xs.map(l => `<li><div class="crece"><b>${esc(l.referencia)}</b><br><span class="nota">${esc(l.codigo || '')} · ${num(l.kits)} kits${l.estiba ? ' · estiba ' + esc(l.estiba) : ''}</span></div>
+          ${remDe[l.linea_id] ? `<span class="chip COMPLETA">${esc(remDe[l.linea_id].codigo)}</span>` : l.estado === 'COMPLETA' ? '<span class="chip COMPLETA">100% · sin remisión</span>' : `<span class="nota" style="font-weight:700">${pct(l.piezas_montadas, l.piezas_requeridas)}%</span>`}</li>`).join('')}</ul>
+        ${listas.length && tengo('ALISTADOR', 'PLANEACION') ? `<button class="boton" style="margin-top:10px" data-acc="nuevaRemision" data-cli="${esc(cli)}">🚚 Generar remisión (${listas.length} referencia${listas.length > 1 ? 's' : ''})</button>` : ''}
+        ${faltan.length ? `<p class="nota">${faltan.length} referencia${faltan.length > 1 ? 's' : ''} todavía no ${faltan.length > 1 ? 'están' : 'está'} al 100 %: ${faltan.length > 1 ? 'quedan' : 'queda'} para otra remisión cuando ${faltan.length > 1 ? 'se completen' : 'se complete'}.</p>` : ''}
+        ${susRems.map(r => `<div style="margin-top:12px;padding-top:10px;border-top:1px solid #e6dccb;${r.anulada ? 'opacity:.55' : ''}"><div><b>REM ${esc(r.codigo)}</b> ${r.anulada ? '<span class="chip">ANULADA</span>' : ''}<br>
+          <span class="nota">${esc(r.cliente)} · ${lineasRem(r.remision_id).length} ítem(s)${r.placa ? ' · placa ' + esc(r.placa) : ''} · ${fechaHora(r.creado)}</span></div>
+          <div class="fila" style="margin-top:6px"><button class="boton chico" style="flex:0 0 auto" data-acc="verRemision" data-id="${r.remision_id}">🖨️ Imprimir</button>
+          ${!r.anulada && tengo('ALISTADOR', 'PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="editarRemision" data-id="${r.remision_id}">✏️ Transporte</button>` : ''}
+          ${!r.anulada && tengo('PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="anularRemision" data-id="${r.remision_id}">Anular</button>` : ''}</div></div>`).join('')}
+      </div>`; }).join('')}`;
+  CACHE.rem.rems = rems;
+  document.getElementById('rFecha').onchange = e => location.hash = '#/remisiones/' + e.target.value;
+}
+const camposTransporte = (r = {}) => `<div class="fila"><div><label>Transportadora</label><input id="rmTrans" value="${esc(r.transportadora || '')}"></div>
+  <div><label>Placa</label><input id="rmPlaca" value="${esc(r.placa || '')}" style="text-transform:uppercase"></div></div>
+  <div class="fila"><div><label>Conductor</label><input id="rmCond" value="${esc(r.conductor || '')}"></div>
+  <div><label>Cédula</label><input id="rmCed" inputmode="numeric" value="${esc(r.cedula || '')}"></div></div>
+  <label>Observación</label><input id="rmObs" value="${esc(r.observaciones || '')}" placeholder="ej. ENTREGADO A METALMAD">`;
+ACC.nuevaRemision = el => {
+  const cli = el.dataset.cli;
+  const xs = CACHE.rem.ls.filter(l => (l.cliente || 'SIN CLIENTE') === cli && l.estado === 'COMPLETA' && !CACHE.rem.remDe[l.linea_id]);
+  abrirModal(`<h3>Nueva remisión · ${esc(cli)}</h3><p class="nota">Despacho del ${fecha(CACHE.rem.f)}. Desmarque lo que no va en este viaje.</p>
+    <ul class="lista">${xs.map(l => `<li><label style="margin:0;display:flex;gap:10px;align-items:center;width:100%"><input type="checkbox" class="rmL" value="${l.linea_id}" checked style="width:22px;height:22px">
+      <span><b>${esc(l.referencia)}</b><br><span class="nota">${esc(l.codigo || '')} · ${num(l.kits)} kits${l.estiba ? ' · estiba ' + esc(l.estiba) : ''}</span></span></label></li>`).join('')}</ul>
+    <label>Cliente en la remisión</label><input id="rmCli" value="${esc(cli === 'SIN CLIENTE' ? '' : cli)}">
+    ${camposTransporte()}
+    <button class="boton" data-acc="crearRemision">🖨️ Generar e imprimir</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+};
+ACC.crearRemision = btn => {
+  const ids = [...document.querySelectorAll('.rmL:checked')].map(c => Number(c.value));
+  if (!ids.length) return toast('Escoja al menos una referencia', 'alerta');
+  if (!val('rmCli')) return toast('Escriba el cliente', 'alerta');
+  const w = window.open('', '_blank');   // se abre ya para que el navegador no la bloquee
+  conBoton(btn, async () => {
+    try {
+      const [r] = await rpc('crear_remision', {p_fecha: CACHE.rem.f, p_cliente: val('rmCli').toUpperCase(), p_lineas: ids,
+        p_transportadora: val('rmTrans'), p_placa: val('rmPlaca'), p_conductor: val('rmCond'), p_cedula: val('rmCed'), p_observaciones: val('rmObs').toUpperCase()});
+      cerrarModal(); toast('Remisión ' + r.codigo + ' generada');
+      await imprimirRemision(r.remision_id, w);
+      vRemisiones(CACHE.rem.f);
+    } catch (e) { w?.close(); }
+  });
+};
+ACC.verRemision = el => imprimirRemision(Number(el.dataset.id));
+ACC.editarRemision = el => {
+  const r = CACHE.rem.rems[el.dataset.id];
+  abrirModal(`<h3>REM ${esc(r.codigo)} · transporte</h3>${camposTransporte(r)}
+    <button class="boton" data-acc="guardarRemision" data-id="${r.remision_id}">Guardar</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+};
+ACC.guardarRemision = btn => conBoton(btn, async () => {
+  await rpc('editar_remision', {p_id: Number(btn.dataset.id), p_transportadora: val('rmTrans'), p_placa: val('rmPlaca'), p_conductor: val('rmCond'), p_cedula: val('rmCed'), p_observaciones: val('rmObs').toUpperCase()});
+  cerrarModal(); toast('Remisión actualizada'); vRemisiones(CACHE.rem.f);
+});
+ACC.anularRemision = el => {
+  const r = CACHE.rem.rems[el.dataset.id];
+  abrirModal(`<h3>Anular REM ${esc(r.codigo)}</h3><p>El número queda usado y la remisión sale marcada <b>ANULADA</b>. Sus referencias quedan libres para una remisión nueva.</p>
+    <label>Motivo</label><input id="rmMot" placeholder="ej. cambio de camión">
+    <button class="boton rojo" data-acc="confirmarAnular" data-id="${r.remision_id}">Anular remisión</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+};
+ACC.confirmarAnular = btn => conBoton(btn, async () => {
+  if (!val('rmMot')) return toast('Escriba el motivo', 'alerta');
+  await rpc('anular_remision', {p_id: Number(btn.dataset.id), p_motivo: val('rmMot')});
+  cerrarModal(); toast('Remisión anulada'); vRemisiones(CACHE.rem.f);
+});
+async function imprimirRemision(id, w) {
+  w = w || window.open('', '_blank');
+  if (!w) return toast('Permita las ventanas emergentes para imprimir', 'alerta');
+  w.document.write('<p style="font-family:Arial">Preparando remisión…</p>');
+  const [[r], rl] = await Promise.all([q(sb.from('remision').select('*').eq('remision_id', id)), q(sb.from('remision_linea').select('linea_id').eq('remision_id', id))]);
+  const ls = await q(sb.from('v_avance_linea').select('*').in('linea_id', rl.map(x => x.linea_id)));
+  const sinCod = [...new Set(ls.filter(l => !l.codigo).map(l => l.referencia_id))];
+  const cods = sinCod.length ? await q(sb.from('referencia_codigo').select('codigo,referencia_id').in('referencia_id', sinCod)) : [];
+  const codDe = l => l.codigo || cods.find(c => c.referencia_id === l.referencia_id)?.codigo || '';
+  ls.sort((a, b) => (a.referencia || '').localeCompare(b.referencia || ''));
+  const filas = ls.map((l, i) => ({i: i + 1, cod: codDe(l), des: (l.referencia || '').toUpperCase(), cant: l.kits}));
+  while (filas.length < 10) filas.push({i: filas.length + 1});
+  const estibas = [...new Set(ls.map(l => l.estiba).filter(Boolean))];
+  const f = new Date(r.fecha + 'T12:00'), fTxt = `${f.getDate()}/${f.getMonth() + 1}/${f.getFullYear()}`;
+  const logo = new URL('logo-cwp.png?v=1', location.href).href;
+  const transp = [r.transportadora && 'Transportadora: <b>' + esc(r.transportadora) + '</b>', r.placa && 'Placa: <b>' + esc(r.placa) + '</b>',
+    r.conductor && 'Conductor: <b>' + esc(r.conductor) + '</b>', r.cedula && 'C.C. <b>' + esc(r.cedula) + '</b>'].filter(Boolean).join(' &nbsp;·&nbsp; ');
+  const css = `@page{size:letter;margin:14mm 14mm}body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:0;font-size:11px}
+    .hoja{max-width:720px;margin:0 auto;position:relative}.logo{height:62px;margin:0 0 14px 30px}
+    .cab{display:grid;grid-template-columns:100px 1fr auto auto;gap:3px 12px;font-weight:bold;font-size:10.5px;margin:0 0 6px 30px}.cab .az{color:#1f6fd1}
+    .rem{font-size:12px;text-align:right}.trans{margin:6px 0 0 30px;font-size:10.5px}
+    table.it{width:100%;border-collapse:collapse;margin-top:26px}.it th{font-size:10.5px;border-bottom:1.5px solid #111;padding:4px 6px;text-align:left}
+    .it td{padding:7px 6px 3px;font-size:12px;height:20px}.it .c{text-align:center}.it .l div{border-bottom:1px solid #999;margin:0 6px;height:18px}
+    .firma{margin-top:22px;font-size:9px;font-weight:bold}.sep{border-bottom:1.5px solid #111;margin:28px 0 12px}
+    table.cwp{width:92%;margin:0 auto;border-collapse:collapse;font-size:11px}.cwp td,.cwp th{border:1.5px solid #111;padding:4px 5px}.cwp .sin{border:none}
+    .er{display:flex;gap:40px;margin:30px 30px 0;font-weight:bold}.er div{flex:1;display:flex;gap:6px}.er span{flex:1;border-bottom:1.5px solid #111}
+    .nota{border:1.5px solid #111;width:62%;margin:26px 0 0 4%;padding:12px 16px 4px}.nota .r{border-bottom:1.5px solid #111;height:28px;margin-left:80px}
+    .est{margin:30px 0 0 12%;font-size:9.5px}.est div{display:flex;gap:6px;margin-top:3px}.est span{border-bottom:1px solid #999;width:300px}
+    .anulada{position:absolute;top:300px;left:0;right:0;text-align:center;font-size:110px;color:rgba(200,0,0,.18);transform:rotate(-25deg);font-weight:900}
+    .bar{position:sticky;top:0;background:#3b2a1a;padding:10px;text-align:center;margin-bottom:10px}.bar button{font-size:16px;padding:10px 22px;border:0;border-radius:8px;background:#f2c200;font-weight:bold;cursor:pointer}
+    @media print{.bar{display:none}}`;
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>REM ${esc(r.codigo)} - ${esc(r.cliente)}</title><style>${css}</style></head><body>
+    <div class="bar"><button onclick="print()">🖨️ Imprimir remisión</button></div>
+    <div class="hoja">${r.anulada ? '<div class="anulada">ANULADA</div>' : ''}
+    <img class="logo" src="${logo}" alt="Colombian Woods Premium">
+    <div class="cab"><span>FECHA:</span><span>${fTxt}</span><span class="rem">REM</span><span class="rem">${esc(r.codigo)}</span>
+      <span>CLIENTE:</span><span>${esc(r.cliente)}</span><span></span><span></span>
+      <span>OBSERVACION:</span><span class="az">${esc(r.observaciones || '')}${r.anulada ? ' — ANULADA: ' + esc(r.motivo_anulacion || '') : ''}</span><span></span><span></span></div>
+    ${transp ? `<div class="trans">${transp}</div>` : ''}
+    <table class="it"><tr><th style="width:40px">ITEM</th><th style="width:90px">CÓDIGO</th><th class="c">DESCRIPCIÓN</th><th class="c" style="width:45px">CANT</th><th class="c" style="width:85px">F. RECIBO</th><th class="c" style="width:95px">FIRMA</th></tr>
+      ${filas.map(x => `<tr><td class="c">${x.i}</td><td>${esc(x.cod || '')}</td><td class="c">${esc(x.des || '')}</td><td class="c">${x.cant != null ? num(x.cant) : ''}</td><td class="l"><div></div></td><td class="l"><div></div></td></tr>`).join('')}</table>
+    <div class="firma">FIRMA RESPONSABLE____________________</div>
+    <div class="sep"></div>
+    <table class="cwp"><tr><th colspan="5">CWP</th></tr>
+      <tr><th colspan="1" style="width:24%">INICIO DE DESPACHO</th><th style="width:24%">OBSERVACIONES</th><td class="sin" style="width:4%"></td><th style="width:24%">TERMINACION DESPACHO</th><th style="width:24%">OBSERVACIONES</th></tr>
+      <tr><td>FECHA :</td><td rowspan="2"></td><td class="sin"></td><td>FECHA :</td><td rowspan="2"></td></tr>
+      <tr><td>HORA :</td><td class="sin"></td><td>HORA :</td></tr></table>
+    <div class="er"><div>ENTREGA :<span></span></div><div>RECIBE :<span></span></div></div>
+    <div class="nota"><b>NOTA :</b><div class="r" style="margin-top:-6px"></div><div class="r"></div><div class="r"></div><div class="r"></div></div>
+    <div class="est"><div style="margin-left:40px">ESTIBAS ENTREGADAS</div><div>ESTIBAS :<span>${estibas.length ? num(estibas.length) + ' (N.º ' + estibas.map(esc).join(', ') + ')' : ''}</span></div><div>ARAÑITAS :<span></span></div></div>
+    </div><script>document.querySelector('img').complete ? setTimeout(()=>print(),400) : document.querySelector('img').onload=()=>setTimeout(()=>print(),300)<\/script></body></html>`;
+  w.document.open(); w.document.write(html); w.document.close();
+}
+
 /* ---------- acta de despacho: carta con anotaciones e historial de faltantes ---------- */
 async function imprimirActa(lineaId) {
   const w = window.open('', '_blank');
@@ -506,6 +655,7 @@ function avisoCompleta(l) {
     <p>${num(l.piezas_requeridas)} piezas montadas${l.estiba ? ' en la estiba ' + esc(l.estiba) : ''}.</p>
     <p class="nota">Imprima el acta con la carta de producción y las novedades para pegarla en la estiba y archivarla.</p></div>
     <button class="boton verde" data-acc="acta" data-id="${l.linea_id}">🖨️ Imprimir acta de despacho</button>
+    <button class="boton azul" data-acc="ir" data-ruta="remisiones/${l.fecha}">🚚 Ir a la remisión de despacho</button>
     <button class="boton sec" data-acc="cerrar">Más tarde</button>`);
 }
 ACC.filtroPend = el => { CACHE.soloPend = el.dataset.v === '1'; vLinea(Number(el.dataset.id), CACHE.soloPend); };
@@ -854,7 +1004,20 @@ ACC.cargarCartas = btn => conBoton(btn, async () => {
    CONFIGURACIÓN (administradora)
    ===================================================================== */
 async function vConfig(sub = 'usuarios') {
-  const t = pestanas([['usuarios', 'Usuarios'], ['zonas', 'Zonas'], ['partes', 'Partes'], ['respaldo', '💾 Respaldo']], sub, 'config');
+  const t = pestanas([['usuarios', 'Usuarios'], ['zonas', 'Zonas'], ['partes', 'Partes'], ['remision', '🚚 Remisión'], ['respaldo', '💾 Respaldo']], sub, 'config');
+  if (sub === 'remision') {
+    const p = await parametros();
+    const [ult] = await q(sb.from('remision').select('codigo,creado').order('numero', {ascending: false}).limit(1));
+    $app.innerHTML = t + `<div class="tarjeta"><h3>Consecutivo de remisiones</h3>
+      <label>Prefijo (opcional)</label><input id="cfPref" value="${esc(p.remision_prefijo || '')}" placeholder="vacío = solo el número">
+      <label>Siguiente número</label><input id="cfSig" inputmode="numeric" value="${esc(p.remision_siguiente || '')}">
+      <p class="nota">${ult ? `Última remisión generada: <b>${esc(ult.codigo)}</b> (${fechaHora(ult.creado)}).` : 'Todavía no se ha generado ninguna remisión en la app.'}
+      La siguiente saldrá como <b id="cfEj">${esc((p.remision_prefijo || '') + (p.remision_siguiente || ''))}</b>. Si sube el número no se repite; nunca baja de la última usada.</p>
+      <button class="boton" data-acc="guardarConsecutivo">Guardar</button></div>`;
+    const ej = () => document.getElementById('cfEj').textContent = val('cfPref') + val('cfSig');
+    document.getElementById('cfPref').oninput = ej; document.getElementById('cfSig').oninput = ej;
+    return;
+  }
   if (sub === 'respaldo') {
     const ult = LS.get('ultimoRespaldo');
     const dias = ult ? Math.floor((Date.now() - Number(ult)) / 86400000) : null;
