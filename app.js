@@ -886,7 +886,8 @@ async function vFaltantes(sub) {
   document.getElementById('fFecha').onchange = e => location.hash = '#/faltantes/' + e.target.value;
 }
 
-async function vAvance(sub) {
+async function vAvance(sub, extra) {
+  if (sub === 'linea') return vLinea(Number(extra));   // detalle de solo lectura para consulta, producción y despacho
   const f = sub || hoyISO();
   const ls = await lineasDe(f);
   const t = ls.reduce((s, l) => ({r: s.r + l.piezas_requeridas, m: s.m + l.piezas_montadas, k: s.k + l.kits, c: s.c + (l.estado === 'COMPLETA')}), {r: 0, m: 0, k: 0, c: 0});
