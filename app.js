@@ -21,6 +21,8 @@ const medidas = p => [p.espesor, p.ancho, p.largo].every(x => x != null) ? `${nu
 const norm = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 // El control de número de estiba está apagado por ahora; poner true para volver a mostrarlo
 const USAR_ESTIBA = false;
+// Paquetes por ítem en la remisión: apagado por ahora; poner true para pedirlos e imprimirlos
+const USAR_PAQUETES = false;
 const CLIENTES = ['MUEBLES TAMARA', 'INDUSTRIAS METALMAD', 'ARTECOSTA', 'MUEBLES Y AMBIENTES', 'CESMAR', 'TUCURINCA', 'CASTOR'];
 const ROLES = {ADMIN:'Administración', PLANEACION:'Planeación (plan y cartas)', ALISTADOR:'Alistador de despacho', DESPACHO:'Despacho (remisiones)', PRODUCCION:'Producción (ve faltantes)', CONSULTA:'Consulta'};
 
@@ -549,8 +551,8 @@ ACC.nuevaRemision = el => {
   abrirModal(`<h3>Nueva remisión · ${esc(cli)}</h3><p class="nota">Despacho del ${fecha(CACHE.rem.f)}. Desmarque lo que no va en este viaje.</p>
     <ul class="lista">${xs.map(l => `<li><label style="margin:0;display:flex;gap:10px;align-items:center;width:100%"><input type="checkbox" class="rmL" value="${l.linea_id}" checked style="width:22px;height:22px">
       <span style="flex:1"><b>${esc(l.referencia)}</b><br><span class="nota">${esc(l.codigo || '')} · ${num(l.kits)} kits</span></span>
-      <span style="width:78px;text-align:center"><small class="nota">Paquetes</small><input class="rmPaq" data-l="${l.linea_id}" inputmode="numeric" value="${CACHE.paqPorKit?.[l.referencia_id] ? Math.round(CACHE.paqPorKit[l.referencia_id] * l.kits) : ''}" style="padding:8px;text-align:center"></span></label></li>`).join('')}</ul>
-    <p class="nota">Paquetes = bultos físicos que se cargan (el cliente cuenta paquetes, no kits). Se sugiere según la última remisión de cada referencia.</p>
+      ${USAR_PAQUETES ? `<span style="width:78px;text-align:center"><small class="nota">Paquetes</small><input class="rmPaq" data-l="${l.linea_id}" inputmode="numeric" value="${CACHE.paqPorKit?.[l.referencia_id] ? Math.round(CACHE.paqPorKit[l.referencia_id] * l.kits) : ''}" style="padding:8px;text-align:center"></span>` : ''}</label></li>`).join('')}</ul>
+    ${USAR_PAQUETES ? '<p class="nota">Paquetes = bultos físicos que se cargan (el cliente cuenta paquetes, no kits). Se sugiere según la última remisión de cada referencia.</p>' : ''}
     <label>Cliente (se factura a)</label><input id="rmCli" value="${esc(d.cliente)}">
     <label>Entregar en</label><input id="rmEnt" value="${esc(d.entrega)}" placeholder="vacío = al mismo cliente">
     <label style="display:flex;gap:10px;align-items:center;margin-top:12px"><input type="checkbox" id="rmDir" ${d.directa ? 'checked' : ''} style="width:22px;height:22px"> Entrega directa, sin conductor (ej. Thamara, al lado)</label>
@@ -566,13 +568,13 @@ ACC.crearRemision = btn => {
   const directa = document.getElementById('rmDir').checked;
   if (!directa && (!val('rmPlaca') || !val('rmCond'))) return toast('Escriba la placa y el conductor (o marque entrega directa)', 'alerta');
   const paq = ids.map(id => { const v = document.querySelector(`.rmPaq[data-l="${id}"]`)?.value.trim(); return v === '' ? null : Number(v); });
-  if (paq.some(p => p == null || !(p > 0))) return toast('Escriba cuántos paquetes lleva cada referencia', 'alerta');
+  if (USAR_PAQUETES && paq.some(p => p == null || !(p > 0))) return toast('Escriba cuántos paquetes lleva cada referencia', 'alerta');
   const w = window.open('', '_blank');   // se abre ya para que el navegador no la bloquee
   conBoton(btn, async () => {
     try {
       const [r] = await rpc('crear_remision', {p_fecha: CACHE.rem.f, p_cliente: val('rmCli').toUpperCase(), p_lineas: ids,
         p_transportadora: val('rmTrans'), p_placa: val('rmPlaca'), p_conductor: val('rmCond'), p_cedula: val('rmCed'), p_observaciones: null,
-        p_entrega_a: val('rmEnt').toUpperCase(), p_entrega_directa: directa, p_paquetes: paq});
+        p_entrega_a: val('rmEnt').toUpperCase(), p_entrega_directa: directa, p_paquetes: USAR_PAQUETES ? paq : null});
       cerrarModal(); toast('Remisión ' + r.codigo + ' generada');
       await imprimirRemision(r.remision_id, w);
       vRemisiones(CACHE.rem.f);
@@ -678,15 +680,15 @@ async function imprimirRemision(id, w) {
       ${r.anulada ? `<span>ANULADA:</span><span>${esc(r.motivo_anulacion || '')}</span>` : ''}
       ${r.oc ? `<span>OC:</span><span>${esc(r.oc)}</span>` : ''}</div>
     ${transp ? `<div class="trans">${transp}</div>` : ''}
-    <table class="it"><tr><th style="width:38px" class="c">ITEM</th><th style="width:80px">CÓDIGO</th><th>DESCRIPCIÓN</th><th class="c" style="width:58px">CANT. KITS</th><th class="c" style="width:62px">PAQUETES</th>${interna ? '<th class="c" style="width:84px">KIT 100%</th>' : ''}</tr>
-      ${filas.map(x => `<tr><td class="c">${x.i}</td><td>${esc(x.cod || '')}</td><td>${esc(x.des || '')}</td><td class="c">${x.cant != null ? num(x.cant) : ''}</td><td class="c">${x.paq != null ? num(x.paq) : ''}</td>${interna ? `<td class="c" style="font-size:10px">${x.comp || ''}</td>` : ''}</tr>`).join('')}
-      <tr class="tot"><td></td><td></td><td style="text-align:right">TOTAL</td><td class="c">${num(totK)}</td><td class="c">${num(totP)}</td>${interna ? '<td></td>' : ''}</tr></table>
+    <table class="it"><tr><th style="width:38px" class="c">ITEM</th><th style="width:80px">CÓDIGO</th><th>DESCRIPCIÓN</th><th class="c" style="width:58px">CANT. KITS</th>${USAR_PAQUETES ? '<th class="c" style="width:62px">PAQUETES</th>' : ''}${interna ? '<th class="c" style="width:84px">KIT 100%</th>' : ''}</tr>
+      ${filas.map(x => `<tr><td class="c">${x.i}</td><td>${esc(x.cod || '')}</td><td>${esc(x.des || '')}</td><td class="c">${x.cant != null ? num(x.cant) : ''}</td>${USAR_PAQUETES ? `<td class="c">${x.paq != null ? num(x.paq) : ''}</td>` : ''}${interna ? `<td class="c" style="font-size:10px">${x.comp || ''}</td>` : ''}</tr>`).join('')}
+      <tr class="tot"><td></td><td></td><td style="text-align:right">TOTAL</td><td class="c">${num(totK)}</td>${USAR_PAQUETES ? `<td class="c">${num(totP)}</td>` : ''}${interna ? '<td></td>' : ''}</tr></table>
     <div class="est">ESTIBAS ENTREGADAS: <span></span> ARAÑITAS ENTREGADAS: <span></span></div>
     <table class="cwp"><tr><th colspan="2">INICIO DE DESPACHO</th><th colspan="2">TERMINACIÓN DE DESPACHO</th></tr>
       <tr><td>FECHA: <b>${fdia(r.inicio_despacho)}</b></td><td>HORA: <b>${hora(r.inicio_despacho)}</b></td><td>FECHA: <b>${fdia(r.fin_despacho)}</b></td><td>HORA: <b>${hora(r.fin_despacho)}</b></td></tr>
       ${r.inicio_obs || r.fin_obs ? `<tr><td colspan="2" style="font-size:10px">${esc(r.inicio_obs || '')}</td><td colspan="2" style="font-size:10px">${esc(r.fin_obs || '')}</td></tr>` : ''}</table>
     ${interna && r.inicio_despacho ? `<div class="int">⏱ Último kit al 100 %: <b>${fc(ultimo100) || '—'}</b> · espera hasta el inicio: <b>${dur(minEntre(ultimo100, r.inicio_despacho))}</b>${r.fin_despacho ? ` · cargue: <b>${dur(minEntre(r.inicio_despacho, r.fin_despacho))}</b>` : ''}</div>` : ''}
-    <div class="rec"><div class="rt">RECIBIDO: &nbsp; ☐ A CONFORMIDAD &nbsp;&nbsp; ☐ CON NOVEDAD <small>(faltantes, averías, paquetes de más o de menos)</small></div>
+    <div class="rec"><div class="rt">RECIBIDO: &nbsp; ☐ A CONFORMIDAD &nbsp;&nbsp; ☐ CON NOVEDAD <small>(faltantes, averías${USAR_PAQUETES ? ', paquetes de más o de menos' : ''})</small></div>
       <div class="ln"></div><div class="ln"></div>
       <div class="g"><div>NOMBRE:<span></span></div><div style="flex:.6">C.C.:<span></span></div></div>
       <div class="g"><div style="flex:.5">FECHA:<span></span></div><div style="flex:.5">HORA:<span></span></div><div>FIRMA Y SELLO:<span></span></div></div></div>
