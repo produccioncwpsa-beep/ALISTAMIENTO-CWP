@@ -186,7 +186,7 @@ document.getElementById('btnAvisos').onclick = async () => {
   revisarAvisos(true);
 };
 const TABLAS_RESPALDO = [['referencia', 'referencia_id'], ['pieza', 'pieza_id'], ['referencia_codigo', 'codigo'], ['plan_despacho', 'plan_id'], ['plan_linea', 'linea_id'],
-  ['alistamiento', 'alist_id'], ['alistamiento_log', 'log_id'], ['aviso', 'aviso_id'], ['remision', 'remision_id'], ['remision_linea', 'remision_id'], ['parametro', 'clave'], ['zona', 'zona_id'], ['parte', 'nombre'], ['perfiles', 'id']];
+  ['alistamiento', 'alist_id'], ['alistamiento_log', 'log_id'], ['aviso', 'aviso_id'], ['remision', 'remision_id'], ['remision_linea', 'remision_id'], ['parametro', 'clave'], ['devolucion', 'devolucion_id'], ['causal', 'causal_id'], ['operario', 'operario_id'], ['zona', 'zona_id'], ['parte', 'nombre'], ['perfiles', 'id']];
 async function leerTodo(tabla, orden) {
   const filas = [];
   for (let desde = 0; ; desde += 1000) {
@@ -228,6 +228,7 @@ const MODULOS = [
   {id: 'faltantes', nombre: 'Faltantes por zona', icono: '⚠️', roles: ['ALISTADOR', 'DESPACHO', 'PLANEACION', 'PRODUCCION', 'CONSULTA'], f: vFaltantes},
   {id: 'tablero', nombre: 'Tablero de alistamiento', icono: '🖥️', roles: ['ALISTADOR', 'DESPACHO', 'PLANEACION', 'PRODUCCION', 'CONSULTA'], f: vTablero},
   {id: 'remisiones', nombre: 'Remisiones de despacho', icono: '🚚', roles: ['ALISTADOR', 'DESPACHO', 'PLANEACION', 'CONSULTA'], f: vRemisiones},
+  {id: 'calidad', nombre: 'Devoluciones y calidad', icono: '↩️', roles: ['DESPACHO', 'PLANEACION', 'PRODUCCION', 'CONSULTA'], f: vCalidad},
   {id: 'avance', nombre: 'Avance del día', icono: '📊', roles: ['DESPACHO', 'PLANEACION', 'PRODUCCION', 'CONSULTA'], f: vAvance},
   {id: 'cartas', nombre: 'Cartas de producción', icono: '📐', roles: ['PLANEACION'], f: vCartas},
   {id: 'config', nombre: 'Configuración', icono: '⚙️', roles: ['ADMIN'], f: vConfig},
@@ -486,17 +487,21 @@ ACC.guardarConsecutivo = btn => conBoton(btn, async () => {
 async function vRemisiones(sub) {
   const f = sub || hoyISO();
   const ls = await lineasDe(f);
-  const rl = ls.length ? await q(sb.from('remision_linea').select('linea_id,completado,remision(*)').in('linea_id', ls.map(l => l.linea_id))) : [];
+  const rl = ls.length ? await q(sb.from('remision_linea').select('linea_id,completado,kits,remision(*)').in('linea_id', ls.map(l => l.linea_id))) : [];
   const remDe = {}; const rems = {};
   for (const x of rl) { if (!x.remision) continue; rems[x.remision.remision_id] = x.remision; if (!x.remision.anulada) remDe[x.linea_id] = x.remision; }
   const lineasRem = id => rl.filter(x => x.remision?.remision_id === id).map(x => x.linea_id);
+  const kitsRem = id => rl.filter(x => x.remision?.remision_id === id).reduce((a, x) => a + (x.kits ?? ls.find(l => l.linea_id === x.linea_id)?.kits ?? 0), 0);
   const completoRem = id => rl.filter(x => x.remision?.remision_id === id).map(x => x.completado).filter(Boolean).sort().pop();
-  const vivas = Object.values(rems).filter(r => !r.anulada);
+  const vivas = Object.values(rems).filter(r => !r.anulada && !(r.estado === 'PENDIENTE' && r.origen_id && Object.values(rems).some(o => o.origen_id === r.origen_id && o.remision_id !== r.remision_id && !o.anulada)));
   const prom = xs => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
   const esperas = vivas.map(r => minEntre(completoRem(r.remision_id), r.inicio_despacho)).filter(x => x != null);
   const cargues = vivas.map(r => minEntre(r.inicio_despacho, r.fin_despacho)).filter(x => x != null);
   const grupos = Object.entries(ls.reduce((g, l) => ((g[l.cliente || 'SIN CLIENTE'] ||= []).push(l), g), {}));
-  CACHE.rem = {f, ls, remDe};
+  CACHE.rem = {f, ls, remDe, rl};
+  const devs = Object.keys(rems).length ? await q(sb.from('v_devoluciones').select('devolucion_id,remision_id,estado,decision').in('remision_id', Object.keys(rems).map(Number))) : [];
+  const devDe = id => devs.filter(d => d.remision_id === id);
+  const abiertas = id => devDe(id).filter(d => d.estado === 'PENDIENTE' || d.estado === 'VENCIDA').length;
   if (!CACHE.paqPorKit) {
     const prev = await q(sb.from('remision_linea').select('paquetes,plan_linea(kits,referencia_id)').not('paquetes', 'is', null).order('remision_id', {ascending: false}).limit(1000));
     CACHE.paqPorKit = {};
@@ -512,6 +517,7 @@ async function vRemisiones(sub) {
         <div><div style="font-size:22px;font-weight:800">${dur(prom(esperas))}</div><span class="nota">espera prom. (100 % → inicio)</span></div>
         <div><div style="font-size:22px;font-weight:800">${dur(prom(cargues))}</div><span class="nota">cargue prom. (inicio → fin)</span></div></div>
       ${tengo('PLANEACION', 'DESPACHO', 'CONSULTA') ? `<button class="boton sec chico" style="margin-top:8px" data-acc="exportarTiempos" data-f="${f}">📥 Tiempos del mes en Excel</button>` : ''}</div>` : ''}
+    ${tengo('PLANEACION', 'DESPACHO', 'CONSULTA') ? `<button class="boton sec chico" style="margin-top:10px" data-acc="reporteCumplimiento" data-f="${f}">📥 Reporte de cumplimiento (Excel)</button>` : ''}
     ${!grupos.length ? `<div class="aviso amarillo" style="margin-top:12px">No hay plan de despacho para ${fecha(f)}.</div>` : ''}
     ${grupos.map(([cli, xs]) => {
       const listas = xs.filter(l => l.estado === 'COMPLETA' && !remDe[l.linea_id]);
@@ -523,9 +529,11 @@ async function vRemisiones(sub) {
         ${listas.length && !tengo('DESPACHO', 'PLANEACION') ? `<p class="nota" style="margin-top:8px">🚚 ${listas.length} referencia(s) al 100 % esperando que Despacho genere la remisión.</p>` : ''}
         ${listas.length && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton" style="margin-top:10px" data-acc="nuevaRemision" data-cli="${esc(cli)}">🚚 Generar remisión (${listas.length} referencia${listas.length > 1 ? 's' : ''})</button>` : ''}
         ${faltan.length ? `<p class="nota">${faltan.length} referencia${faltan.length > 1 ? 's' : ''} todavía no ${faltan.length > 1 ? 'están' : 'está'} al 100 %: ${faltan.length > 1 ? 'quedan' : 'queda'} para otra remisión cuando ${faltan.length > 1 ? 'se completen' : 'se complete'}.</p>` : ''}
-        ${susRems.map(r => `<div style="margin-top:12px;padding-top:10px;border-top:1px solid #e6dccb;${r.anulada ? 'opacity:.55' : ''}"><div><b>REM ${esc(r.codigo)}</b> ${r.anulada ? '<span class="chip">ANULADA</span>' : ''}<br>
+        ${susRems.map(r => `<div style="margin-top:12px;padding-top:10px;border-top:1px solid #e6dccb;${r.anulada ? 'opacity:.55' : ''}"><div><b>REM ${esc(r.codigo)}</b> ${r.anulada ? '<span class="chip">ANULADA</span>' : chipRem(r)}
+          ${devDe(r.remision_id).length ? `<span class="chip ${abiertas(r.remision_id) ? 'INCOMPLETA' : 'COMPLETA'}">↩️ ${devDe(r.remision_id).length} devolución(es)${abiertas(r.remision_id) ? ' · ' + abiertas(r.remision_id) + ' abierta(s)' : ''}</span>` : ''}
+          ${r.anulada && r.motivo_anulacion ? `<br><span class="nota">${esc(r.motivo_anulacion)}</span>` : ''}<br>
           ${!r.anulada && esJamar(r) ? (r.oc ? `<span class="chip COMPLETA">OC ${esc(r.oc)}</span>` : `<span class="chip INCOMPLETA">OC pendiente · ${diasDesde(r.creado)} d</span>`) : ''}<br>
-          <span class="nota">${esc(r.cliente)}${r.entrega_a ? ' → ' + esc(r.entrega_a) : ''} · ${lineasRem(r.remision_id).length} ítem(s)${r.entrega_directa ? ' · entrega directa' : r.placa ? ' · placa ' + esc(r.placa) : ''}</span>
+          <span class="nota">${esc(r.cliente)}${r.entrega_a ? ' → ' + esc(r.entrega_a) : ''} · ${lineasRem(r.remision_id).length} ítem(s) · ${num(kitsRem(r.remision_id))} kits${r.entrega_directa ? ' · entrega directa' : r.placa ? ' · placa ' + esc(r.placa) : ''}</span>
           ${r.anulada ? '' : `<div class="tiempos">
             <span>✅ 100 %: <b>${hora(completoRem(r.remision_id)) || '—'}</b></span>
             <span>▶️ Inicio: <b>${hora(r.inicio_despacho) || '—'}</b>${r.inicio_despacho ? ` <small>(espera ${dur(minEntre(completoRem(r.remision_id), r.inicio_despacho))})</small>` : ''}</span>
@@ -535,6 +543,9 @@ async function vRemisiones(sub) {
           <div class="fila" style="margin-top:6px"><button class="boton chico" style="flex:0 0 auto" data-acc="verRemision" data-id="${r.remision_id}">🖨️ Imprimir</button>
           <button class="boton chico" style="flex:0 0 auto;background:#25d366" data-acc="compartirRemision" data-id="${r.remision_id}">📤 WhatsApp</button>
           ${!r.anulada && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="editarRemision" data-id="${r.remision_id}">✏️ Transporte</button>` : ''}
+          ${!r.anulada && r.estado === 'EMITIDA' && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton chico" style="flex:0 0 auto" data-acc="recepcion" data-id="${r.remision_id}">📥 Recepción</button>` : ''}
+          ${!r.anulada && r.estado === 'PENDIENTE' && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton verde chico" style="flex:0 0 auto" data-acc="firmarPendiente" data-id="${r.remision_id}" data-ab="${abiertas(r.remision_id)}">✍️ Firmar recibida</button>` : ''}
+          ${!r.anulada && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="nuevaDevolucion" data-id="${r.remision_id}">↩️ Devolución</button>` : ''}
           ${!r.anulada && tengo('PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="anularRemision" data-id="${r.remision_id}">Anular</button>` : ''}
           ${!r.anulada && esJamar(r) && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="ocRemision" data-id="${r.remision_id}">🧾 ${r.oc ? 'Cambiar OC' : 'Registrar OC'}</button>` : ''}</div></div>`).join('')}
       </div>`; }).join('')}`;
@@ -663,7 +674,7 @@ async function imprimirRemision(id, w, compartir = false) {
   w = w || window.open('', '_blank');
   if (!w) return toast('Permita las ventanas emergentes para imprimir', 'alerta');
   w.document.write('<p style="font-family:Arial">Preparando remisión…</p>');
-  const [[r], rl] = await Promise.all([q(sb.from('remision').select('*').eq('remision_id', id)), q(sb.from('remision_linea').select('linea_id,completado,paquetes').eq('remision_id', id))]);
+  const [[r], rl] = await Promise.all([q(sb.from('remision').select('*').eq('remision_id', id)), q(sb.from('remision_linea').select('linea_id,completado,paquetes,kits').eq('remision_id', id))]);
   const ls = await q(sb.from('v_avance_linea').select('*').in('linea_id', rl.map(x => x.linea_id)));
   const sinCod = [...new Set(ls.filter(l => !l.codigo).map(l => l.referencia_id))];
   const cods = sinCod.length ? await q(sb.from('referencia_codigo').select('codigo,referencia_id').in('referencia_id', sinCod)) : [];
@@ -672,7 +683,7 @@ async function imprimirRemision(id, w, compartir = false) {
   ls.sort((a, b) => (a.referencia || '').localeCompare(b.referencia || ''));
   const fc = s => { if (!s) return ''; const d = new Date(s); return `${d.getDate()}/${d.getMonth() + 1} ${hora(s)}`; };
   const fdia = s => { if (!s) return ''; const d = new Date(s); return `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`; };
-  const items = ls.map((l, i) => ({i: i + 1, cod: codDe(l), des: (l.referencia || '').toUpperCase(), cant: l.kits, paq: rlDe(l.linea_id).paquetes, comp: fc(rlDe(l.linea_id).completado)}));
+  const items = ls.map((l, i) => ({i: i + 1, cod: codDe(l), des: (l.referencia || '').toUpperCase(), cant: rlDe(l.linea_id).kits ?? l.kits, paq: rlDe(l.linea_id).paquetes, comp: fc(rlDe(l.linea_id).completado)}));
   const totK = items.reduce((a, x) => a + (x.cant || 0), 0), totP = items.reduce((a, x) => a + (x.paq || 0), 0);
   const ultimo100 = rl.map(x => x.completado).filter(Boolean).sort().pop();
   const fTxt = fdia(r.fecha + 'T12:00');
@@ -689,6 +700,8 @@ async function imprimirRemision(id, w, compartir = false) {
       ${r.anulada ? `<span>ANULADA:</span><span>${esc(r.motivo_anulacion || '')}</span>` : ''}
       ${r.oc ? `<span>OC:</span><span>${esc(r.oc)}</span>` : ''}</div>
     ${transp ? `<div class="trans">${transp}</div>` : ''}
+    ${r.estado === 'PENDIENTE' ? '<div class="pend">PENDIENTE POR DEVOLUCIÓN · no firmar hasta resolver la devolución</div>' : ''}
+    ${r.origen_id && r.estado !== 'PENDIENTE' ? '<div class="trans" style="font-weight:bold">Recepción parcial: reemplaza una remisión anterior</div>' : ''}
     <table class="it"><tr><th style="width:38px" class="c">ITEM</th><th style="width:80px">CÓDIGO</th><th>DESCRIPCIÓN</th><th class="c" style="width:58px">CANT. KITS</th>${USAR_PAQUETES ? '<th class="c" style="width:62px">PAQUETES</th>' : ''}${interna ? '<th class="c" style="width:84px">KIT 100%</th>' : ''}</tr>
       ${filas.map(x => `<tr><td class="c">${x.i}</td><td>${esc(x.cod || '')}</td><td>${esc(x.des || '')}</td><td class="c">${x.cant != null ? num(x.cant) : ''}</td>${USAR_PAQUETES ? `<td class="c">${x.paq != null ? num(x.paq) : ''}</td>` : ''}${interna ? `<td class="c" style="font-size:10px">${x.comp || ''}</td>` : ''}</tr>`).join('')}
       <tr class="tot"><td></td><td></td><td style="text-align:right">TOTAL</td><td class="c">${num(totK)}</td>${USAR_PAQUETES ? `<td class="c">${num(totP)}</td>` : ''}${interna ? '<td></td>' : ''}</tr></table>
@@ -714,7 +727,7 @@ async function imprimirRemision(id, w, compartir = false) {
     .it td{padding:6px;font-size:11.5px;border-bottom:1px solid #ddd;height:16px}.it .c{text-align:center}.it .tot td{border-top:1.5px solid #111;border-bottom:none;font-weight:bold}
     .est{margin:12px 0 0;font-size:10px;font-weight:bold;display:flex;gap:8px;align-items:flex-end}.est span{flex:1;border-bottom:1px solid #111;height:14px}
     table.cwp{width:100%;border-collapse:collapse;font-size:10.5px;margin-top:14px}.cwp td,.cwp th{border:1.5px solid #111;padding:4px 6px;text-align:left}.cwp th{text-align:center;background:#f2f2f2}
-    .int{font-size:9.5px;margin-top:5px;color:#333}
+    .int{font-size:9.5px;margin-top:5px;color:#333}.pend{margin:10px 0 0;border:2px solid #b00;color:#b00;font-weight:bold;text-align:center;padding:6px;font-size:12px}
     .rec{border:1.5px solid #111;margin-top:14px;padding:8px 10px}.rt{font-weight:bold;font-size:11px}.rt small{font-weight:normal;font-size:9px}
     .ln{border-bottom:1px solid #999;height:20px}.g{display:flex;gap:14px;margin-top:12px;font-weight:bold;font-size:10px}.g div{flex:1;display:flex;gap:6px;align-items:flex-end}.g span{flex:1;border-bottom:1px solid #111;height:14px}
     .firmas{display:flex;gap:30px;margin-top:34px;font-size:9.5px;font-weight:bold}.firmas div{flex:1;text-align:center}.firmas span{display:block;border-bottom:1.5px solid #111;min-height:14px;margin-bottom:3px;font-weight:normal;font-size:10px}
@@ -746,6 +759,299 @@ async function imprimirRemision(id, w, compartir = false) {
     <\/script></body></html>`;
   w.document.open(); w.document.write(html); w.document.close();
 }
+
+/* =====================================================================
+   RECEPCIÓN PARCIAL, DEVOLUCIONES Y CALIDAD
+   ===================================================================== */
+const chipRem = r => r.estado === 'RECIBIDA' ? '<span class="chip COMPLETA">✍️ RECIBIDA</span>' : r.estado === 'PENDIENTE' ? '<span class="chip INCOMPLETA">⏳ PENDIENTE POR DEVOLUCIÓN</span>' : '';
+const COLOR_ESTADO = {PENDIENTE: 'EN ALISTAMIENTO', VENCIDA: 'INCOMPLETA', RESUELTA: 'COMPLETA', 'RESUELTA (VENCIDA)': 'INCOMPLETA', 'NO ACEPTADA': ''};
+const chipDev = e => `<span class="chip ${COLOR_ESTADO[e] ?? ''}" ${/VENCIDA/.test(e) ? 'style="background:var(--rojo);color:#fff"' : ''}>${esc(e)}</span>`;
+const cm = x => x == null ? '—' : Number(x).toLocaleString('es-CO', {maximumFractionDigits: 1});
+const isoHoy = () => new Date(Date.now() - 5 * 3600e3).toISOString().slice(0, 10);
+async function catalogos(forzar = false) {
+  if (CACHE.cat && !forzar) return CACHE.cat;
+  const [causales, operarios] = await Promise.all([q(sb.from('causal').select('*').order('nombre')), q(sb.from('operario').select('*').order('nombre'))]);
+  const m = await maestros();
+  return CACHE.cat = {causales, operarios, zonas: m.zonas};
+}
+const opciones = (xs, id, nom, sel, vacio = '— escoja —') => `<option value="">${vacio}</option>` + xs.map(x => `<option value="${x[id]}" ${String(x[id]) === String(sel ?? '') ? 'selected' : ''}>${esc(x[nom])}</option>`).join('');
+
+// --- recepción de la remisión ---
+ACC.recepcion = el => {
+  const id = Number(el.dataset.id), r = CACHE.rem.rems[id];
+  const items = CACHE.rem.rl.filter(x => x.remision?.remision_id === id).map(x => ({...x, l: CACHE.rem.ls.find(l => l.linea_id === x.linea_id)})).filter(x => x.l);
+  abrirModal(`<h3>📥 Recepción · REM ${esc(r.codigo)}</h3><p class="nota">${esc(r.entrega_a || r.cliente)}. Escriba cuántos kits recibió el cliente <b>a conformidad</b>.</p>
+    <ul class="lista">${items.map(x => { const d = x.kits ?? x.l.kits; return `<li><div class="crece"><b>${esc(x.l.referencia)}</b><br><span class="nota">Despachados: ${num(d)} kits</span></div>
+      <input class="rcK" data-l="${x.linea_id}" data-d="${d}" inputmode="numeric" value="${d}" style="width:80px;text-align:center;flex:0 0 auto"></li>`; }).join('')}</ul>
+    <label>Nombre de quien recibe</label><input id="rcNom" placeholder="opcional">
+    <div id="rcAviso" class="aviso amarillo" style="display:none;margin-top:10px"></div>
+    <button class="boton" data-acc="guardarRecepcion" data-id="${id}">Registrar recepción</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+  const av = document.getElementById('rcAviso');
+  const rev = () => { const p = [...document.querySelectorAll('.rcK')].filter(i => Number(i.value) < Number(i.dataset.d)).map(i => Number(i.dataset.d) - Number(i.value)).reduce((a, b) => a + b, 0);
+    av.style.display = p ? '' : 'none'; av.innerHTML = p ? `Recepción parcial: faltan <b>${p} kit(s)</b>. La REM ${esc(r.codigo)} se anula y salen <b>dos remisiones nuevas</b>: una con lo recibido (firmada) y otra con los ${p} kit(s) pendientes, que no se firma hasta resolver la devolución.` : ''; };
+  document.querySelectorAll('.rcK').forEach(i => i.oninput = rev);
+};
+ACC.guardarRecepcion = btn => conBoton(btn, async () => {
+  const xs = [...document.querySelectorAll('.rcK')].map(i => ({linea_id: Number(i.dataset.l), kits: Number(i.value), d: Number(i.dataset.d)}));
+  if (xs.some(x => !Number.isInteger(x.kits) || x.kits < 0 || x.kits > x.d)) return toast('Revise los kits recibidos (entre 0 y lo despachado)', 'alerta');
+  const [res] = await rpc('recibir_remision', {p_id: Number(btn.dataset.id), p_recibidos: xs.map(({linea_id, kits}) => ({linea_id, kits})), p_recibe: val('rcNom')});
+  cerrarModal();
+  if (!res.pendiente_id) { toast('Remisión recibida a conformidad'); return vRemisiones(CACHE.rem.f); }
+  await vRemisiones(CACHE.rem.f);
+  abrirModal(`<h3>Recepción parcial registrada</h3>
+    ${res.recibida_codigo ? `<p>✅ <b>REM ${esc(res.recibida_codigo)}</b>: lo recibido, ya firmada.</p>` : ''}
+    <p>⏳ <b>REM ${esc(res.pendiente_codigo)}</b>: kits pendientes. No se firma hasta resolver la devolución.</p>
+    <p class="nota">Imprima las dos remisiones nuevas. Ahora registre qué piezas devolvió el cliente.</p>
+    <button class="boton" data-acc="nuevaDevolucion" data-id="${res.pendiente_id}">↩️ Registrar devolución</button>
+    <button class="boton sec" data-acc="verRemision" data-id="${res.pendiente_id}">🖨️ Imprimir pendiente</button>
+    ${res.recibida_id ? `<button class="boton sec" data-acc="verRemision" data-id="${res.recibida_id}">🖨️ Imprimir recibida</button>` : ''}
+    <button class="boton sec" data-acc="cerrar">Cerrar</button>`);
+});
+ACC.firmarPendiente = el => {
+  if (Number(el.dataset.ab)) return toast('Primero resuelva las devoluciones abiertas de esta remisión (módulo Devoluciones y calidad)', 'alerta', 6000);
+  abrirModal(`<h3>✍️ Firmar remisión pendiente</h3><p>Las devoluciones están resueltas. ¿El cliente recibió y firmó?</p>
+    <label>Nombre de quien recibe</label><input id="fpNom">
+    <button class="boton verde" data-acc="confirmarFirma" data-id="${el.dataset.id}">Sí, quedó recibida</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+};
+ACC.confirmarFirma = btn => conBoton(btn, async () => {
+  await rpc('firmar_pendiente', {p_id: Number(btn.dataset.id), p_recibe: val('fpNom')});
+  cerrarModal(); toast('Remisión recibida'); location.hash.startsWith('#/calidad') ? vCalidad(CACHE.cal?.sub) : vRemisiones(CACHE.rem.f);
+});
+
+// --- registrar devolución ---
+ACC.nuevaDevolucion = async el => {
+  const id = Number(el.dataset.id);
+  const [[r], rl] = await Promise.all([q(sb.from('remision').select('*').eq('remision_id', id)), q(sb.from('remision_linea').select('linea_id,kits').eq('remision_id', id))]);
+  const ls = await q(sb.from('v_avance_linea').select('linea_id,referencia_id,referencia,kits').in('linea_id', rl.map(x => x.linea_id)));
+  const {causales} = await catalogos();
+  CACHE.dev = {r, ls};
+  abrirModal(`<h3>↩️ Devolución · REM ${esc(r.codigo)}</h3><p class="nota">${esc(r.entrega_a || r.cliente)}</p>
+    <label>Referencia</label><select id="dvL">${ls.map(l => `<option value="${l.linea_id}" data-ref="${l.referencia_id}">${esc(l.referencia)} · ${num(rl.find(x => x.linea_id === l.linea_id)?.kits ?? l.kits)} kits</option>`).join('')}</select>
+    <label>Pieza (de la carta)</label><select id="dvP"></select>
+    <input id="dvPT" placeholder="Escriba la pieza" style="display:none;margin-top:6px">
+    <div class="fila"><div><label>Piezas devueltas</label><input id="dvC" inputmode="numeric"></div><div><label>Fecha del reclamo</label><input id="dvF" type="date" value="${isoHoy()}"></div></div>
+    <label>Causal</label><select id="dvCa">${opciones(causales.filter(c => c.activa), 'causal_id', 'nombre')}</select>
+    <label>Descripción</label><input id="dvD" placeholder="ej. corcho en la cara vista">
+    <button class="boton" data-acc="guardarDevolucion">Registrar devolución</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+  const cargarPiezas = async () => {
+    const ref = document.querySelector('#dvL option:checked').dataset.ref;
+    const ps = await q(sb.from('pieza').select('pieza_id,num,nombre,parte,largo,ancho,espesor,cantidad').eq('referencia_id', ref).order('num'));
+    document.getElementById('dvP').innerHTML = '<option value="">— escoja la pieza —</option>' + ps.map(p => `<option value="${p.pieza_id}">${esc(p.parte || '')} · ${esc(p.nombre || 'Pieza ' + p.num)} · ${[p.largo, p.ancho, p.espesor].filter(x => x != null).map(cm).join('×')} · ${num(p.cantidad)}/kit</option>`).join('') + '<option value="otra">Otra (no está en la carta)</option>';
+  };
+  document.getElementById('dvL').onchange = cargarPiezas;
+  document.getElementById('dvP').onchange = e => document.getElementById('dvPT').style.display = e.target.value === 'otra' ? '' : 'none';
+  cargarPiezas();
+};
+ACC.guardarDevolucion = btn => conBoton(btn, async () => {
+  const p = val('dvP'), c = Number(val('dvC'));
+  if (!p) return toast('Escoja la pieza', 'alerta');
+  if (!(c > 0)) return toast('Escriba cuántas piezas devolvieron', 'alerta');
+  if (!val('dvCa')) return toast('Escoja la causal', 'alerta');
+  await rpc('crear_devolucion', {p_remision: CACHE.dev.r.remision_id, p_linea: Number(val('dvL')), p_pieza: p === 'otra' ? null : Number(p), p_pieza_texto: p === 'otra' ? val('dvPT') : null,
+    p_cantidad: c, p_fecha: val('dvF'), p_causal: Number(val('dvCa')), p_descripcion: val('dvD')});
+  cerrarModal(); toast('Devolución registrada. Siga en Devoluciones y calidad para revisarla contra la carta.', 'ok', 6000);
+  location.hash.startsWith('#/calidad') ? vCalidad(CACHE.cal?.sub) : vRemisiones(CACHE.rem.f);
+});
+
+// --- módulo Devoluciones y calidad ---
+async function vCalidad(sub) {
+  const ver = sub || 'abiertas';
+  const xs = await q(sb.from('v_devoluciones').select('*').order('fecha_reclamo', {ascending: false}).order('devolucion_id', {ascending: false}).limit(ver === 'todas' ? 500 : 300));
+  const abiertas = xs.filter(d => ['PENDIENTE', 'VENCIDA'].includes(d.estado));
+  const lista = ver === 'todas' ? xs : abiertas;
+  const pend = await q(sb.from('remision').select('remision_id,codigo,cliente,entrega_a,fecha').eq('estado', 'PENDIENTE').eq('anulada', false).order('fecha'));
+  CACHE.cal = {sub: ver, xs};
+  const hoy = isoHoy(), ini = hoy.slice(0, 8) + '01';
+  $app.innerHTML = pestanas([['abiertas', `Abiertas (${abiertas.length})`], ['todas', 'Todas']], ver, 'calidad') + `
+    <div class="fila" style="margin-top:6px;text-align:center">
+      <div class="tarjeta"><div style="font-size:24px;font-weight:800">${abiertas.length}</div><span class="nota">abiertas</span></div>
+      <div class="tarjeta"><div style="font-size:24px;font-weight:800;color:var(--rojo)">${xs.filter(d => d.estado === 'VENCIDA').length}</div><span class="nota">vencidas (+1 día hábil)</span></div>
+      <div class="tarjeta"><div style="font-size:24px;font-weight:800">${pend.length}</div><span class="nota">remisiones sin firmar</span></div></div>
+    ${pend.length ? `<div class="tarjeta" style="margin-top:10px"><b>⏳ Remisiones pendientes por devolución</b><ul class="lista">${pend.map(r => { const n = xs.filter(d => d.remision_id === r.remision_id && ['PENDIENTE', 'VENCIDA'].includes(d.estado)).length;
+      return `<li><div class="crece"><b>REM ${esc(r.codigo)}</b> · ${esc(r.entrega_a || r.cliente)}<br><span class="nota">despacho ${fecha(r.fecha)} · ${n ? n + ' devolución(es) abiertas' : 'devoluciones resueltas: ya se puede firmar'}</span></div>
+      ${tengo('DESPACHO', 'PLANEACION') ? `<button class="boton chico ${n ? 'sec' : 'verde'}" style="flex:0 0 auto" data-acc="firmarPendiente" data-id="${r.remision_id}" data-ab="${n}">✍️ Firmar</button>` : ''}</li>`; }).join('')}</ul></div>` : ''}
+    <div class="tarjeta" style="margin-top:10px"><b>📥 Reportes en Excel</b>
+      <div class="fila" style="margin-top:6px"><div><label>Desde</label><input id="rpD" type="date" value="${ini}"></div><div><label>Hasta</label><input id="rpH" type="date" value="${hoy}"></div></div>
+      <div class="fila" style="margin-top:8px"><button class="boton chico" data-acc="reporteCalidad">Reporte de calidad</button><button class="boton sec chico" data-acc="reporteCumplimiento">Reporte de cumplimiento</button></div></div>
+    ${lista.length ? lista.map(tarjetaDev).join('') : `<p class="nota" style="margin-top:14px">${ver === 'todas' ? 'Todavía no hay devoluciones registradas.' : 'No hay devoluciones abiertas. 👍'} Las devoluciones se registran desde la remisión (botón ↩️ Devolución).</p>`}`;
+}
+function tarjetaDev(d) {
+  const puedeRev = tengo('DESPACHO', 'PLANEACION'), puedeResp = tengo('DESPACHO', 'PLANEACION', 'PRODUCCION');
+  const paso = d.decision === 'PENDIENTE' ? 'revisar' : d.decision === 'NO ACEPTADA' ? null : !d.accion || !d.proceso ? 'responsables' : !d.fecha_resolucion ? 'resolver' : null;
+  return `<div class="tarjeta" style="margin-top:10px"><div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">
+    <div><b>${esc(d.pieza || '')}</b> × ${num(d.cant_devolucion)} <span class="nota">· ${esc(d.zona_parte || '')}${d.medida ? ' · ' + esc(d.medida) : ''}</span><br>
+    <span class="nota">${esc(d.referencia)} · REM ${esc(d.remision)} · ${esc(d.empresa)}</span></div>${chipDev(d.estado)}</div>
+    <div class="tiempos"><span>Causal: <b>${esc(d.causal || '—')}</b></span><span>Reclamo: <b>${fecha(d.fecha_reclamo)}</b> (${num(d.dias_hasta_reclamo)} d después del despacho)</span>
+      <span>Revisión: <b>${esc(d.decision)}</b></span>${d.accion ? `<span>Acción: <b>${esc(d.accion)}</b></span>` : ''}
+      ${d.proceso ? `<span>Falló: <b>${esc(d.proceso)}</b>${d.operario_falla ? ' · ' + esc(d.operario_falla) : ''}</span>` : ''}
+      ${d.zona_reproceso || d.operario_reproceso ? `<span>Reprocesa: <b>${esc([d.zona_reproceso, d.operario_reproceso].filter(Boolean).join(' · '))}</b></span>` : ''}
+      ${d.fecha_resolucion ? `<span>Resuelta: <b>${fecha(d.fecha_resolucion)}</b> · ${num(d.dias_habiles_resolucion)} día(s) hábil(es)${d.cant_entregada != null ? ' · ' + num(d.cant_entregada) + ' pzas entregadas' : ''}</span>` : ''}</div>
+    ${d.descripcion ? `<p class="nota" style="margin:6px 0 0">📝 ${esc(d.descripcion)}</p>` : ''}${d.revision_nota ? `<p class="nota" style="margin:4px 0 0">🔍 ${esc(d.revision_nota)}</p>` : ''}
+    <div class="fila" style="margin-top:8px">
+      ${paso === 'revisar' && puedeRev ? `<button class="boton chico azul" data-acc="revisarDev" data-id="${d.devolucion_id}">🔍 Revisar contra la carta</button>` : ''}
+      ${paso === 'responsables' && puedeResp ? `<button class="boton chico azul" data-acc="respDev" data-id="${d.devolucion_id}">👷 Operación y responsables</button>` : ''}
+      ${paso === 'resolver' && puedeResp ? `<button class="boton chico verde" data-acc="resolverDev" data-id="${d.devolucion_id}">✅ Resolver</button>` : ''}
+      ${d.decision !== 'PENDIENTE' && puedeRev && !d.fecha_resolucion ? `<button class="boton chico sec" data-acc="revisarDev" data-id="${d.devolucion_id}">Cambiar revisión</button>` : ''}
+      ${d.decision === 'ACEPTADA' && d.accion && puedeResp ? `<button class="boton chico sec" data-acc="respDev" data-id="${d.devolucion_id}">✏️ Responsables</button>` : ''}
+    </div></div>`;
+}
+const devDe = id => CACHE.cal.xs.find(d => d.devolucion_id === Number(id));
+ACC.revisarDev = async el => {
+  const d = devDe(el.dataset.id);
+  const [dv] = await q(sb.from('devolucion').select('pieza_id').eq('devolucion_id', d.devolucion_id));
+  const p = dv?.pieza_id ? (await q(sb.from('pieza').select('*').eq('pieza_id', dv.pieza_id)))[0] : null;
+  const [ref] = await q(sb.from('referencia').select('referencia_id,nombre,plano').eq('referencia_id', d.referencia_id));
+  abrirModal(`<h3>🔍 Revisar contra la carta</h3><p class="nota">${esc(d.referencia)} · REM ${esc(d.remision)}</p>
+    <div class="tarjeta"><b>Según la carta</b>${p ? `<div class="tiempos"><span>Parte: <b>${esc(p.parte || '—')}</b></span><span>Pieza: <b>${esc(p.nombre || '')}</b></span>
+      <span>Medida (L×A×E): <b>${[p.largo, p.ancho, p.espesor].map(cm).join(' × ')} cm</b></span><span>Cantidad por kit: <b>${num(p.cantidad)}</b></span></div>` : '<p class="nota">La pieza no está en la carta: ' + esc(d.pieza || '') + '</p>'}
+      ${ref?.plano ? `<button class="boton sec chico" style="margin-top:6px" data-acc="verPlano" data-r="${ref.referencia_id}">📐 Ver plano</button>` : ''}</div>
+    <div class="tarjeta" style="margin-top:8px"><b>Reclamo del cliente</b><div class="tiempos"><span>${num(d.cant_devolucion)} pzas · <b>${esc(d.causal || '')}</b></span>${d.descripcion ? `<span>${esc(d.descripcion)}</span>` : ''}</div></div>
+    <label>Nota de la revisión</label><input id="rvN" value="${esc(d.revision_nota || '')}" placeholder="ej. la pieza cumple la medida de la carta">
+    <div class="fila" style="margin-top:10px"><button class="boton verde" data-acc="decidirDev" data-id="${d.devolucion_id}" data-d="ACEPTADA">Se acepta</button>
+      <button class="boton rojo" data-acc="decidirDev" data-id="${d.devolucion_id}" data-d="NO ACEPTADA">No se acepta</button></div>
+    ${d.decision !== 'PENDIENTE' ? `<button class="boton sec" data-acc="decidirDev" data-id="${d.devolucion_id}" data-d="PENDIENTE">Volver a pendiente</button>` : ''}
+    <button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+};
+ACC.decidirDev = btn => conBoton(btn, async () => {
+  if (btn.dataset.d === 'NO ACEPTADA' && !val('rvN')) return toast('Escriba por qué no se acepta (ej. la pieza cumple la carta)', 'alerta');
+  await rpc('revisar_devolucion', {p_id: Number(btn.dataset.id), p_decision: btn.dataset.d, p_nota: val('rvN')});
+  cerrarModal(); toast(btn.dataset.d === 'ACEPTADA' ? 'Aceptada: ahora registre la operación y los responsables' : btn.dataset.d === 'NO ACEPTADA' ? 'Devolución no aceptada' : 'Devolución pendiente');
+  await vCalidad(CACHE.cal.sub);
+  if (btn.dataset.d === 'ACEPTADA' && tengo('DESPACHO', 'PLANEACION', 'PRODUCCION')) ACC.respDev({dataset: {id: btn.dataset.id}});
+});
+ACC.respDev = async el => {
+  const d = devDe(el.dataset.id);
+  const [dv] = await q(sb.from('devolucion').select('*').eq('devolucion_id', d.devolucion_id));
+  const {zonas, operarios} = await catalogos(true);
+  const ops = operarios.filter(o => o.activo);
+  abrirModal(`<h3>👷 Operación y responsables</h3><p class="nota">${esc(d.pieza || '')} × ${num(d.cant_devolucion)} · ${esc(d.causal || '')}</p>
+    <label>Operación que falló</label><select id="rsZ">${opciones(zonas, 'zona_id', 'nombre', dv.zona_falla_id)}</select>
+    <label>Operario que falló</label><select id="rsO">${opciones(ops, 'operario_id', 'nombre', dv.operario_falla_id, '— sin identificar —')}</select>
+    <label>¿Qué se hace?</label><div class="fila" id="rsA">
+      <button class="boton ${dv.accion === 'REPROCESO' ? '' : 'sec'}" data-v="REPROCESO" type="button">🔧 Reprocesar</button>
+      <button class="boton ${dv.accion === 'REEMPLAZO' ? '' : 'sec'}" data-v="REEMPLAZO" type="button">🪵 Reemplazar (sacar de nuevo)</button></div>
+    <p class="nota" id="rsNota">${dv.accion === 'REEMPLAZO' ? 'Las piezas nuevas pasan otra vez por todo el proceso.' : ''}</p>
+    <label>Dónde se reprocesa / vuelve a fabricar</label><select id="rsZR">${opciones(zonas, 'zona_id', 'nombre', dv.zona_reproceso_id)}</select>
+    <label>Quién hace el reproceso</label><select id="rsOR">${opciones(ops, 'operario_id', 'nombre', dv.operario_reproceso_id)}</select>
+    <div class="fila" style="margin-top:6px;align-items:end"><div><label>¿El operario no está en la lista?</label><input id="rsNuevo" placeholder="Nombre del operario"></div>
+      <button class="boton sec chico" style="flex:0 0 auto" data-acc="nuevoOperario">Agregar</button></div>
+    <button class="boton" data-acc="guardarResp" data-id="${d.devolucion_id}" data-a="${dv.accion || ''}">Guardar</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+  document.querySelectorAll('#rsA button').forEach(b => b.onclick = () => {
+    document.querySelectorAll('#rsA button').forEach(x => x.className = 'boton sec'); b.className = 'boton';
+    document.querySelector('[data-acc=guardarResp]').dataset.a = b.dataset.v;
+    document.getElementById('rsNota').textContent = b.dataset.v === 'REEMPLAZO' ? 'Las piezas nuevas pasan otra vez por todo el proceso.' : '';
+  });
+};
+ACC.nuevoOperario = btn => conBoton(btn, async () => {
+  const n = val('rsNuevo').trim(); if (!n) return toast('Escriba el nombre', 'alerta');
+  const [o] = await q(sb.from('operario').insert({nombre: n}).select());
+  CACHE.cat = null;
+  for (const id of ['rsO', 'rsOR']) document.getElementById(id).insertAdjacentHTML('beforeend', `<option value="${o.operario_id}">${esc(o.nombre)}</option>`);
+  document.getElementById('rsNuevo').value = ''; toast('Operario agregado: escójalo en la lista');
+});
+ACC.guardarResp = btn => conBoton(btn, async () => {
+  if (!val('rsZ')) return toast('Escoja la operación que falló', 'alerta');
+  if (!btn.dataset.a) return toast('Escoja si se reprocesa o se reemplaza', 'alerta');
+  const n = s => val(s) ? Number(val(s)) : null;
+  await rpc('responsables_devolucion', {p_id: Number(btn.dataset.id), p_zona_falla: n('rsZ'), p_operario_falla: n('rsO'), p_accion: btn.dataset.a, p_zona_reproceso: n('rsZR'), p_operario_reproceso: n('rsOR')});
+  cerrarModal(); toast('Responsables guardados'); vCalidad(CACHE.cal.sub);
+});
+ACC.resolverDev = el => {
+  const d = devDe(el.dataset.id);
+  abrirModal(`<h3>✅ Resolver devolución</h3><p class="nota">${esc(d.pieza || '')} × ${num(d.cant_devolucion)} · ${esc(d.accion || '')}</p>
+    <div class="fila"><div><label>Piezas entregadas al cliente</label><input id="rvE" inputmode="numeric" value="${d.cant_devolucion}"></div>
+    <div><label>Fecha de resolución</label><input id="rvF" type="date" value="${isoHoy()}"></div></div>
+    <p class="nota">Meta: resolver en 1 día hábil desde el reclamo (${fecha(d.fecha_reclamo)}).</p>
+    <button class="boton verde" data-acc="guardarResolucion" data-id="${d.devolucion_id}">Guardar</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+};
+ACC.guardarResolucion = btn => conBoton(btn, async () => {
+  const e = Number(val('rvE')); if (!(e >= 0) || !val('rvF')) return toast('Escriba las piezas entregadas y la fecha', 'alerta');
+  await rpc('resolver_devolucion', {p_id: Number(btn.dataset.id), p_entregadas: e, p_fecha: val('rvF')});
+  cerrarModal(); toast('Devolución resuelta'); vCalidad(CACHE.cal.sub);
+});
+
+// --- catálogos en Configuración ---
+async function vCatalogo(sub, t) {
+  const op = sub === 'operarios';
+  const {operarios, causales, zonas} = await catalogos(true);
+  const xs = op ? operarios : causales;
+  $app.innerHTML = t + `<div class="fila"><input id="ctN" placeholder="${op ? 'Nombre del operario' : 'Nueva causal'}">
+    ${op ? `<select id="ctZ" style="flex:0 0 40%">${opciones(zonas, 'zona_id', 'nombre', null, 'Operación habitual')}</select>` : ''}
+    <button class="boton chico" style="flex:0 0 auto" data-acc="agregarCat" data-t="${sub}">Agregar</button></div>
+    <ul class="lista">${xs.map(x => `<li><div class="crece">${esc(x.nombre)}${op && x.zona_id ? `<br><span class="nota">${esc(zonas.find(z => z.zona_id === x.zona_id)?.nombre || '')}</span>` : ''}</div>
+      <label style="margin:0;display:flex;gap:6px;align-items:center"><input type="checkbox" class="ctAct" data-t="${sub}" data-id="${op ? x.operario_id : x.causal_id}" ${(op ? x.activo : x.activa) ? 'checked' : ''}>${op ? 'Activo' : 'Activa'}</label></li>`).join('') || '<p class="nota">Todavía no hay registros.</p>'}</ul>`;
+  document.querySelectorAll('.ctAct').forEach(c => c.onchange = async () => {
+    const tb = c.dataset.t === 'operarios' ? 'operario' : 'causal', k = tb === 'operario' ? 'operario_id' : 'causal_id';
+    await q(sb.from(tb).update({[tb === 'operario' ? 'activo' : 'activa']: c.checked}).eq(k, c.dataset.id)); CACHE.cat = null; toast('Guardado');
+  });
+}
+ACC.agregarCat = btn => conBoton(btn, async () => {
+  const n = val('ctN').trim(); if (!n) return toast('Escriba el nombre', 'alerta');
+  if (btn.dataset.t === 'operarios') await q(sb.from('operario').insert({nombre: n, zona_id: val('ctZ') ? Number(val('ctZ')) : null}));
+  else await q(sb.from('causal').insert({nombre: n}));
+  CACHE.cat = null; toast('Agregado'); vConfig(btn.dataset.t);
+});
+
+// --- reportes en Excel (mismas columnas de los reportes actuales) ---
+const tipoProducto = n => { const w = (n || '').replace(/^\d+\s*/, '').replace(/^KIT\s+(ROBLE\s+)?/i, '').trim().split(/\s+/)[0] || ''; const t = w.charAt(0).toUpperCase() + w.slice(1).toLowerCase(); return t === 'Silla' ? 'Sillas' : t; };
+const designacion = n => /color/i.test(n || '') ? 'Color' : /\bnat/i.test(n || '') ? 'Natural' : '';
+const semanaISO = s => { const d = new Date(s + 'T12:00'); const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())); const dn = t.getUTCDay() || 7; t.setUTCDate(t.getUTCDate() + 4 - dn); const y0 = new Date(Date.UTC(t.getUTCFullYear(), 0, 1)); return Math.ceil(((t - y0) / 86400000 + 1) / 7); };
+const fx = s => s ? new Date(s + 'T12:00') : null;
+function hojaFormato(filas, formatos = {}) {   // formatos: {nombreColumna: 'fmt'}
+  const ws = XLSX.utils.json_to_sheet(filas, {cellDates: true});
+  const cols = Object.keys(filas[0] || {});
+  cols.forEach((c, j) => { const f = formatos[c]; if (!f) return; for (let i = 1; i <= filas.length; i++) { const cell = ws[XLSX.utils.encode_cell({r: i, c: j})]; if (cell) cell.z = f; } });
+  ws['!cols'] = cols.map(c => ({wch: Math.min(45, Math.max(10, c.length + 2, ...filas.slice(0, 200).map(f => String(f[c] ?? '').length + 1)))}));
+  return ws;
+}
+const rango = () => ({d: document.getElementById('rpD')?.value, h: document.getElementById('rpH')?.value});
+ACC.reporteCalidad = btn => conBoton(btn, async () => {
+  const {d, h} = rango(); if (!d || !h) return toast('Escoja el rango de fechas', 'alerta');
+  const [xs, cum] = await Promise.all([
+    q(sb.from('v_devoluciones').select('*').gte('fecha_reclamo', d).lte('fecha_reclamo', h).order('fecha_reclamo').order('devolucion_id')),
+    q(sb.from('v_cumplimiento').select('*').gte('despacho_programado', d).lte('despacho_programado', h))]);
+  const filas = xs.map((x, i) => ({'N°': i + 1, 'Empresa': x.empresa, '# Remisión': Number(x.remision) || x.remision, 'Fecha Entrega Kit': fx(x.fecha_entrega), '# Kits Despachados': x.kits_despachados,
+    'Código Kit': x.codigo_kit, 'Referencia': x.referencia, 'Zona': x.zona_parte, 'Pieza': x.pieza, 'Medida (LxAxE cm)': x.medida, 'Cant/Kit': x.cant_kit, 'Total Pzas x Kit': x.total_pzas_kit,
+    'Fecha Reclamo': fx(x.fecha_reclamo), 'Días hasta Reclamo': x.dias_hasta_reclamo, 'Proceso': x.proceso, 'Causal': x.causal, 'Cant Devolución': x.cant_devolucion, 'Total Pzas Lote Entregado': x.total_pzas_lote,
+    '% Pzas Afectadas': x.pct_pzas, 'Total Pzas Entregadas': x.cant_entregada, 'Fecha Resolución': fx(x.fecha_resolucion), 'Días Hábiles Resolución': x.dias_habiles_resolucion, 'Estado': x.estado,
+    'Total Productos Afectados': x.productos_afectados, '% Afectación por Productos': x.pct_productos,
+    'Revisión vs carta': x.decision, 'Nota revisión': x.revision_nota, 'Acción': x.accion, 'Operario que falló': x.operario_falla, 'Reproceso en': x.zona_reproceso, 'Quién reprocesa': x.operario_reproceso, 'OP': x.op, 'Descripción': x.descripcion}));
+  if (!filas.length) filas.push({'N°': '', 'Empresa': 'Sin devoluciones en el rango'});
+  // resumen por cliente (empresa que recibe)
+  const emp = [...new Set([...cum.map(c => c.empresa), ...xs.map(x => x.empresa)])].sort();
+  const res = emp.map(e => { const c = cum.filter(x => x.empresa === e), v = xs.filter(x => x.empresa === e && x.decision !== 'NO ACEPTADA');
+    const u = c.reduce((a, x) => a + x.cantidad, 0), p = c.reduce((a, x) => a + (x.piezas || 0), 0), ua = v.reduce((a, x) => a + (x.productos_afectados || 0), 0), pa = v.reduce((a, x) => a + x.cant_devolucion, 0);
+    return {'Cliente': e, 'Despachos': new Set(c.map(x => x.remision)).size, 'Unidades': u, 'Unidades afectadas': ua, '% afectación unidades': u ? ua / u : null, 'Piezas': p, 'Piezas afectadas': pa, '% afectación piezas': p ? pa / p : null,
+      'Devoluciones': xs.filter(x => x.empresa === e).length, 'No aceptadas': xs.filter(x => x.empresa === e && x.decision === 'NO ACEPTADA').length, 'Vencidas': xs.filter(x => x.empresa === e && /VENCIDA/.test(x.estado)).length}; });
+  const porProceso = Object.entries(xs.filter(x => x.decision === 'ACEPTADA').reduce((g, x) => { const k = (x.proceso || 'Sin asignar') + '|' + (x.operario_falla || 'Sin identificar'); (g[k] ||= {n: 0, p: 0}); g[k].n++; g[k].p += x.cant_devolucion; return g; }, {}))
+    .map(([k, v]) => ({'Operación que falló': k.split('|')[0], 'Operario': k.split('|')[1], 'Devoluciones': v.n, 'Piezas': v.p})).sort((a, b) => b.Piezas - a.Piezas);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, hojaFormato(filas, {'Fecha Entrega Kit': 'dd/mm/yyyy', 'Fecha Reclamo': 'dd/mm/yyyy', 'Fecha Resolución': 'dd/mm/yyyy', '% Pzas Afectadas': '0.00%', '% Afectación por Productos': '0.00%'}), `REPORTE ${d.slice(8)}-${h.slice(8)}`);
+  XLSX.utils.book_append_sheet(wb, hojaFormato(res.length ? res : [{'Cliente': 'Sin despachos en el rango'}], {'% afectación unidades': '0.00%', '% afectación piezas': '0.00%'}), 'TABLA');
+  XLSX.utils.book_append_sheet(wb, hojaFormato(porProceso.length ? porProceso : [{'Operación que falló': 'Sin devoluciones aceptadas'}]), 'POR OPERACIÓN');
+  XLSX.writeFile(wb, `Reporte de calidad ${d} a ${h}.xlsx`);
+});
+ACC.reporteCumplimiento = btn => conBoton(btn, async () => {
+  let {d, h} = rango();
+  if (!d && btn.dataset.f) { d = btn.dataset.f.slice(0, 8) + '01'; const f = new Date(btn.dataset.f + 'T12:00'); h = new Date(f.getFullYear(), f.getMonth() + 1, 0).toISOString().slice(0, 10); }
+  if (!d || !h) return toast('Escoja el rango de fechas', 'alerta');
+  const xs = await q(sb.from('v_cumplimiento').select('*').gte('despacho_programado', d).lte('despacho_programado', h).order('despacho_programado').order('remision'));
+  if (!xs.length) return toast('No hay remisiones en ese rango', 'alerta');
+  const wb = XLSX.utils.book_new(), resumen = [];
+  const grupos = xs.reduce((g, x) => ((g[x.empresa] ||= []).push(x), g), {});
+  for (const [e, ys] of Object.entries(grupos)) {
+    const filas = ys.map(x => ({'Cliente': e, 'Referencia': tipoProducto(x.producto), 'Designacion': designacion(x.producto), 'Producto/Kit': x.producto, 'Cantidad': x.cantidad, 'Remision': Number(x.remision) || x.remision,
+      'Despacho programado': fx(x.despacho_programado), 'Despacho realizado': fx(x.despacho_realizado), 'Dif. Entrega real': x.dif_dias,
+      'Entregado a tiempo?': x.dif_dias == null ? 'Sin despacho' : x.dif_dias <= 0 ? 'Sí' : 'No', 'Semana Despacho': semanaISO(x.despacho_programado), 'Año Despacho': Number(x.despacho_programado.slice(0, 4)),
+      'Estado remisión': x.estado, 'OP': x.op, 'OBSERVACIONES': x.observaciones}));
+    XLSX.utils.book_append_sheet(wb, hojaFormato(filas, {'Despacho programado': 'dd/mm/yyyy', 'Despacho realizado': 'dd/mm/yyyy'}), e.slice(0, 31).replace(/[\\/?*\[\]:]/g, ''));
+    const con = ys.filter(x => x.dif_dias != null), ok = con.filter(x => x.dif_dias <= 0);
+    resumen.push({'Cliente': e, 'Ítems despachados': ys.length, 'Unidades': ys.reduce((a, x) => a + x.cantidad, 0), 'A tiempo': ok.length, 'Con retraso': con.length - ok.length, '% cumplimiento': con.length ? ok.length / con.length : null});
+  }
+  XLSX.utils.book_append_sheet(wb, hojaFormato(resumen, {'% cumplimiento': '0.0%'}), 'RESUMEN');
+  wb.SheetNames.unshift(wb.SheetNames.pop());
+  XLSX.writeFile(wb, `Reporte de cumplimiento ${d} a ${h}.xlsx`);
+});
 
 /* ---------- acta de despacho: carta con anotaciones e historial de faltantes ---------- */
 async function imprimirActa(lineaId) {
@@ -1153,7 +1459,8 @@ ACC.cargarCartas = btn => conBoton(btn, async () => {
    CONFIGURACIÓN (administradora)
    ===================================================================== */
 async function vConfig(sub = 'usuarios') {
-  const t = pestanas([['usuarios', 'Usuarios'], ['zonas', 'Zonas'], ['partes', 'Partes'], ['remision', '🚚 Remisión'], ['respaldo', '💾 Respaldo']], sub, 'config');
+  const t = pestanas([['usuarios', 'Usuarios'], ['zonas', 'Zonas'], ['partes', 'Partes'], ['remision', '🚚 Remisión'], ['operarios', '👷 Operarios'], ['causales', '↩️ Causales'], ['respaldo', '💾 Respaldo']], sub, 'config');
+  if (sub === 'operarios' || sub === 'causales') return vCatalogo(sub, t);
   if (sub === 'remision') {
     const p = await parametros();
     const [ult] = await q(sb.from('remision').select('codigo,creado').order('numero', {ascending: false}).limit(1));
@@ -1171,7 +1478,7 @@ async function vConfig(sub = 'usuarios') {
     const ult = LS.get('ultimoRespaldo');
     const dias = ult ? Math.floor((Date.now() - Number(ult)) / 86400000) : null;
     $app.innerHTML = t + `<div class="tarjeta"><h3>Respaldo de la información</h3>
-      <p>Descarga un Excel con toda la información de la app: cartas, piezas, códigos, planes, alistamientos, novedades, avisos, remisiones (con OC y tiempos de despacho), consecutivo, zonas, partes y usuarios (una hoja por tabla).</p>
+      <p>Descarga un Excel con toda la información de la app: cartas, piezas, códigos, planes, alistamientos, novedades, avisos, remisiones (con OC y tiempos de despacho), consecutivo, devoluciones, causales, operarios, zonas, partes y usuarios (una hoja por tabla).</p>
       <p class="nota">${ult ? `Último respaldo desde este equipo: <b>${fechaHora(new Date(Number(ult)).toISOString())}</b> (hace ${dias} día${dias === 1 ? '' : 's'})` : 'Todavía no se ha descargado ningún respaldo desde este equipo.'}</p>
       ${dias === null || dias >= 7 ? '<div class="aviso amarillo">Se recomienda descargar un respaldo cada semana y guardarlo en el disco externo o en Drive.</div>' : ''}
       <button class="boton" data-acc="respaldo">💾 Descargar respaldo ahora</button>
