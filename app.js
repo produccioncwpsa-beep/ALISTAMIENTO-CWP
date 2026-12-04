@@ -533,6 +533,7 @@ async function vRemisiones(sub) {
           ${tengo('ALISTADOR', 'DESPACHO', 'PLANEACION') && !r.fin_despacho ? `<button class="boton ${r.inicio_despacho ? 'verde' : 'azul'}" style="margin-top:8px" data-acc="despacho" data-ev="${r.inicio_despacho ? 'FIN' : 'INICIO'}" data-id="${r.remision_id}">${r.inicio_despacho ? '🏁 Finalización de despacho' : '▶️ Inicio de despacho'}</button>` : ''}
           ${tengo('PLANEACION') && r.inicio_despacho ? `<button class="enlace" data-acc="deshacerDespacho" data-id="${r.remision_id}" data-ev="${r.fin_despacho ? 'FIN' : 'INICIO'}">Corregir ${r.fin_despacho ? 'finalización' : 'inicio'}</button>` : ''}`}</div>
           <div class="fila" style="margin-top:6px"><button class="boton chico" style="flex:0 0 auto" data-acc="verRemision" data-id="${r.remision_id}">🖨️ Imprimir</button>
+          <button class="boton chico" style="flex:0 0 auto;background:#25d366" data-acc="compartirRemision" data-id="${r.remision_id}">📤 WhatsApp</button>
           ${!r.anulada && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="editarRemision" data-id="${r.remision_id}">✏️ Transporte</button>` : ''}
           ${!r.anulada && tengo('PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="anularRemision" data-id="${r.remision_id}">Anular</button>` : ''}
           ${!r.anulada && esJamar(r) && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="ocRemision" data-id="${r.remision_id}">🧾 ${r.oc ? 'Cambiar OC' : 'Registrar OC'}</button>` : ''}</div></div>`).join('')}
@@ -629,6 +630,7 @@ ACC.verPendOC = () => {
       ${tengo('DESPACHO', 'PLANEACION') ? `<button class="boton chico" style="flex:0 0 auto" data-acc="ocRemision" data-id="${r.remision_id}">Registrar OC</button>` : ''}</li>`).join('')}</ul>
     <button class="boton sec" data-acc="cerrar">Cerrar</button>`);
 };
+ACC.compartirRemision = el => imprimirRemision(Number(el.dataset.id), null, true);
 ACC.verRemision = el => imprimirRemision(Number(el.dataset.id));
 ACC.editarRemision = el => {
   const r = CACHE.rem.rems[el.dataset.id];
@@ -650,7 +652,14 @@ ACC.confirmarAnular = btn => conBoton(btn, async () => {
   await rpc('anular_remision', {p_id: Number(btn.dataset.id), p_motivo: val('rmMot')});
   cerrarModal(); toast('Remisión anulada'); vRemisiones(CACHE.rem.f);
 });
-async function imprimirRemision(id, w) {
+// logo embebido (data URL) para que el PDF se pueda generar sin bloqueos del navegador
+async function logoData() {
+  const url = new URL('logo-cwp.png?v=1', location.href).href;
+  if (CACHE.logo) return CACHE.logo;
+  try { const b = await (await fetch(url)).blob(); return CACHE.logo = await new Promise(ok => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(b); }); }
+  catch (e) { return url; }
+}
+async function imprimirRemision(id, w, compartir = false) {
   w = w || window.open('', '_blank');
   if (!w) return toast('Permita las ventanas emergentes para imprimir', 'alerta');
   w.document.write('<p style="font-family:Arial">Preparando remisión…</p>');
@@ -667,7 +676,7 @@ async function imprimirRemision(id, w) {
   const totK = items.reduce((a, x) => a + (x.cant || 0), 0), totP = items.reduce((a, x) => a + (x.paq || 0), 0);
   const ultimo100 = rl.map(x => x.completado).filter(Boolean).sort().pop();
   const fTxt = fdia(r.fecha + 'T12:00');
-  const logo = new URL('logo-cwp.png?v=1', location.href).href;
+  const logo = await logoData();
   const transp = r.entrega_directa ? 'Entrega directa · sin conductor' : [r.transportadora && 'Transportadora: <b>' + esc(r.transportadora) + '</b>', r.placa && 'Placa: <b>' + esc(r.placa) + '</b>',
     r.conductor && 'Conductor: <b>' + esc(r.conductor) + '</b>', r.cedula && 'C.C. <b>' + esc(r.cedula) + '</b>'].filter(Boolean).join(' &nbsp;·&nbsp; ');
   const hoja = interna => {
@@ -710,12 +719,31 @@ async function imprimirRemision(id, w) {
     .ln{border-bottom:1px solid #999;height:20px}.g{display:flex;gap:14px;margin-top:12px;font-weight:bold;font-size:10px}.g div{flex:1;display:flex;gap:6px;align-items:flex-end}.g span{flex:1;border-bottom:1px solid #111;height:14px}
     .firmas{display:flex;gap:30px;margin-top:34px;font-size:9.5px;font-weight:bold}.firmas div{flex:1;text-align:center}.firmas span{display:block;border-bottom:1.5px solid #111;min-height:14px;margin-bottom:3px;font-weight:normal;font-size:10px}
     .anulada{position:absolute;top:280px;left:0;right:0;text-align:center;font-size:110px;color:rgba(200,0,0,.18);transform:rotate(-25deg);font-weight:900}
-    .bar{position:sticky;top:0;background:#3b2a1a;padding:10px;text-align:center;margin-bottom:10px;color:#fff;font-size:13px}.bar button{font-size:16px;padding:10px 22px;border:0;border-radius:8px;background:#f2c200;font-weight:bold;cursor:pointer;margin-right:10px}
+    .bar{position:sticky;top:0;z-index:5;background:#3b2a1a;padding:10px;text-align:center;margin-bottom:10px;color:#fff;font-size:12px}.bar button{font-size:16px;padding:10px 18px;border:0;border-radius:8px;background:#f2c200;font-weight:bold;cursor:pointer;margin:0 5px 6px}
     @media print{.bar{display:none}.hoja{margin:0 auto}}`;
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>REM ${esc(r.codigo)} - ${esc(r.entrega_a || r.cliente)}</title><style>${css}</style></head><body>
-    <div class="bar"><button onclick="print()">🖨️ Imprimir remisión</button> Sale en 2 hojas: original para el cliente y copia para CWP</div>
+    <div class="bar"><button onclick="compartirPDF(this)" style="background:#25d366;color:#fff">📤 Compartir PDF (WhatsApp)</button><button onclick="print()">🖨️ Imprimir</button><br><span>El PDF lleva solo el original del cliente · al imprimir salen original y copia CWP</span></div>
     ${hoja(false)}${hoja(true)}
-    <script>const im=document.querySelector('img');im.complete ? setTimeout(()=>print(),400) : im.onload=()=>setTimeout(()=>print(),300)<\/script></body></html>`;
+    <script src="${new URL('lib/html2pdf.bundle.min.js?v=0101', location.href).href}"><\/script>
+    <script>
+    const NOMBRE = ${JSON.stringify(`REM ${r.codigo} - ${r.entrega_a || r.cliente}`.replace(/[^\p{L}\p{N} ._-]/gu, '') + '.pdf')};
+    const TEXTO = ${JSON.stringify(`Remisión REM ${r.codigo} · ${r.cliente}${r.entrega_a ? ' → ' + r.entrega_a : ''} · despacho ${fTxt}`)};
+    function descargar(b) { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = NOMBRE; a.click(); }
+    async function compartirPDF(btn) {
+      const t = btn.textContent; btn.disabled = true; btn.textContent = 'Generando PDF…';
+      try {
+        const b = await html2pdf().set({margin: [6, 6, 6, 6], image: {type: 'jpeg', quality: .95}, html2canvas: {scale: 2, useCORS: true}, jsPDF: {unit: 'mm', format: 'letter'}})
+          .from(document.querySelector('.hoja')).outputPdf('blob');
+        const f = new File([b], NOMBRE, {type: 'application/pdf'});
+        if (navigator.canShare && navigator.canShare({files: [f]})) {
+          try { await navigator.share({files: [f], title: NOMBRE, text: TEXTO}); }
+          catch (e) { if (e.name !== 'AbortError') { descargar(b); alert('No se pudo abrir compartir. El PDF quedó descargado: adjúntelo en WhatsApp.'); } }
+        } else { descargar(b); alert('El PDF quedó descargado. Ábralo desde WhatsApp para enviarlo.'); }
+      } catch (e) { alert('No se pudo generar el PDF: ' + e.message); }
+      finally { btn.disabled = false; btn.textContent = t; }
+    }
+    ${compartir ? '' : "const im=document.querySelector('img');im.complete ? setTimeout(()=>print(),400) : im.onload=()=>setTimeout(()=>print(),300);"}
+    <\/script></body></html>`;
   w.document.open(); w.document.write(html); w.document.close();
 }
 
