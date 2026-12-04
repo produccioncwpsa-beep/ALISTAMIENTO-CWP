@@ -19,6 +19,8 @@ const numVal = id => { const v = val(id).replace(',', '.'); return v === '' ? nu
 const hoyISO = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 const medidas = p => [p.espesor, p.ancho, p.largo].every(x => x != null) ? `${num(p.espesor,1)} × ${num(p.ancho,1)} × ${num(p.largo,1)} cm` : '';
 const norm = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+// El control de número de estiba está apagado por ahora; poner true para volver a mostrarlo
+const USAR_ESTIBA = false;
 const CLIENTES = ['MUEBLES TAMARA', 'INDUSTRIAS METALMAD', 'ARTECOSTA', 'MUEBLES Y AMBIENTES', 'CESMAR', 'TUCURINCA', 'CASTOR'];
 const ROLES = {ADMIN:'Administración', PLANEACION:'Planeación (plan y cartas)', ALISTADOR:'Alistador de despacho', PRODUCCION:'Producción (ve faltantes)', CONSULTA:'Consulta'};
 
@@ -260,7 +262,7 @@ async function lineasDe(f) {
 }
 function tarjetaLinea(l, ruta) {
   return `<li data-acc="ir" data-ruta="${ruta}" style="cursor:pointer">${bigPct(l.piezas_montadas, l.piezas_requeridas)}<div class="crece">
-    <b>${esc(l.referencia)}</b> ${chip(l.estado)}<br><span class="nota">${esc(l.cliente || '')} · ${num(l.kits)} kits${l.op ? ' · OP ' + esc(l.op) : ''}${l.estiba ? ' · Estiba ' + esc(l.estiba) : ''}</span>
+    <b>${esc(l.referencia)}</b> ${chip(l.estado)}<br><span class="nota">${esc(l.cliente || '')} · ${num(l.kits)} kits${l.op ? ' · OP ' + esc(l.op) : ''}${USAR_ESTIBA && l.estiba ? ' · Estiba ' + esc(l.estiba) : ''}</span>
     ${barra(l.piezas_montadas, l.piezas_requeridas)}
     <span class="nota">${num(l.piezas_montadas)} de ${num(l.piezas_requeridas)} piezas${l.piezas_faltan && l.incompletas ? ` · <b style="color:var(--amarillo)">${num(l.piezas_faltan)} faltan</b>` : ''}</span></div><span style="font-size:22px">›</span></li>`;
 }
@@ -306,8 +308,8 @@ async function vLinea(id, soloPend = CACHE.soloPend ?? false) {
   let html = `<div class="tarjeta"><div style="display:flex;gap:12px;align-items:center">${bigPct(l.piezas_montadas, l.piezas_requeridas)}<div style="flex:1"><b style="font-size:18px">${esc(l.referencia)}</b> ${chip(l.estado)}</div></div>
     <span class="nota">${esc(l.cliente || '')} · ${fecha(l.fecha)} · <b>${num(l.kits)} kits</b>${l.op ? ' · OP ' + esc(l.op) : ''}</span>
     ${planoDe(l.referencia_id, m) ? `<button class="boton sec chico" style="margin-top:8px" data-acc="verPlano" data-r="${l.referencia_id}">📐 Ver plano</button>` : ''}
-    <div class="fila" style="margin-top:8px;align-items:end"><div><label style="margin-top:0">N.º de estiba</label><input id="lEstiba" value="${esc(l.estiba || '')}" placeholder="ej. 12"></div>
-    <button class="boton sec chico" style="flex:0 0 auto;height:48px" data-acc="guardarEstiba" data-id="${id}">Guardar</button></div>
+    ${USAR_ESTIBA ? `<div class="fila" style="margin-top:8px;align-items:end"><div><label style="margin-top:0">N.º de estiba</label><input id="lEstiba" value="${esc(l.estiba || '')}" placeholder="ej. 12"></div>
+    <button class="boton sec chico" style="flex:0 0 auto;height:48px" data-acc="guardarEstiba" data-id="${id}">Guardar</button></div>` : ''}
     <div style="margin-top:10px">${barra(l.piezas_montadas, l.piezas_requeridas)}</div>
     <span class="nota">${num(l.piezas_montadas)} de ${num(l.piezas_requeridas)} piezas · ${l.pendientes} por revisar · ${l.incompletas} incompletas</span></div>
     <div class="pestanas"><button class="${!soloPend ? 'activo' : ''}" data-acc="filtroPend" data-v="0" data-id="${id}">Todas (${items.length})</button>
@@ -356,7 +358,7 @@ async function vFamilia(f, fam, soloPend = CACHE.soloPend ?? false) {
   const tr = ls.reduce((s, l) => s + l.piezas_requeridas, 0), tm = ls.reduce((s, l) => s + l.piezas_montadas, 0);
   const ver = soloPend ? grupos.filter(g => g.estado !== 'COMPLETA') : grupos;
   let html = `<div class="tarjeta"><div style="display:flex;gap:12px;align-items:center">${bigPct(tm, tr)}<div style="flex:1"><b style="font-size:18px">${esc(fam)}</b><br><span class="nota">${fecha(f)} · hoja combinada</span></div></div>
-    <div class="cifras" style="margin-top:10px">${ls.map(l => `<div class="cifra" data-acc="ir" data-ruta="alistar/linea/${l.linea_id}" style="cursor:pointer"><b style="color:${colorPct(pct(l.piezas_montadas, l.piezas_requeridas))}">${pct(l.piezas_montadas, l.piezas_requeridas)}%</b><span>${esc(corto(l))} · ${num(l.kits)} kits${l.estiba ? ' · E' + esc(l.estiba) : ''}</span></div>`).join('')}</div>
+    <div class="cifras" style="margin-top:10px">${ls.map(l => `<div class="cifra" data-acc="ir" data-ruta="alistar/linea/${l.linea_id}" style="cursor:pointer"><b style="color:${colorPct(pct(l.piezas_montadas, l.piezas_requeridas))}">${pct(l.piezas_montadas, l.piezas_requeridas)}%</b><span>${esc(corto(l))} · ${num(l.kits)} kits${USAR_ESTIBA && l.estiba ? ' · E' + esc(l.estiba) : ''}</span></div>`).join('')}</div>
     <div class="fila" style="margin-top:8px">${ls.filter(l => planoDe(l.referencia_id, m)).map(l => `<button class="boton sec chico" data-acc="verPlano" data-r="${l.referencia_id}">📐 Plano ${esc(corto(l))}</button>`).join('')}</div>
     <div style="margin-top:10px">${barra(tm, tr)}</div><span class="nota">${num(tm)} de ${num(tr)} piezas · ${grupos.length} medidas distintas</span></div>
     <div class="pestanas"><button class="${!soloPend ? 'activo' : ''}" data-acc="filtroPendFam" data-v="0">Todas (${grupos.length})</button>
@@ -455,6 +457,18 @@ ACC.cargarPlanos = btn => conBoton(btn, async () => {
 /* =====================================================================
    REMISIONES DE DESPACHO: una por cliente y día con lo que está al 100 %
    ===================================================================== */
+const hora = s => s ? new Date(s).toLocaleTimeString('es-CO', {hour: '2-digit', minute: '2-digit'}) : '';
+const dur = m => m == null ? '—' : m < 60 ? `${Math.round(m)} min` : `${Math.floor(m / 60)} h ${String(Math.round(m % 60)).padStart(2, '0')} min`;
+const minEntre = (a, b) => a && b ? (new Date(b) - new Date(a)) / 60000 : null;
+// Quién se factura (cliente de la remisión) y a quién se entrega físicamente
+function destinoRemision(cli) {
+  const n = norm(cli);
+  if (/t+h?amara/.test(n)) return {cliente: 'JAMAR', entrega: 'MUEBLES THAMARA', directa: true};
+  if (n.includes('metalmad')) return {cliente: 'JAMAR', entrega: 'INDUSTRIAS METALMAD', directa: false};
+  if (n.includes('artecosta')) return {cliente: 'JAMAR', entrega: 'ARTECOSTA', directa: false};
+  if (n.includes('ambientes') || n.includes('galvan')) return {cliente: 'MUEBLES Y AMBIENTES (CESAR GALVAN)', entrega: '', directa: false};
+  return {cliente: cli === 'SIN CLIENTE' ? '' : cli, entrega: '', directa: false};
+}
 async function parametros() {
   const xs = await q(sb.from('parametro').select('*'));
   return Object.fromEntries(xs.map(x => [x.clave, x.valor]));
@@ -468,25 +482,42 @@ ACC.guardarConsecutivo = btn => conBoton(btn, async () => {
 async function vRemisiones(sub) {
   const f = sub || hoyISO();
   const ls = await lineasDe(f);
-  const rl = ls.length ? await q(sb.from('remision_linea').select('linea_id,remision(*)').in('linea_id', ls.map(l => l.linea_id))) : [];
+  const rl = ls.length ? await q(sb.from('remision_linea').select('linea_id,completado,remision(*)').in('linea_id', ls.map(l => l.linea_id))) : [];
   const remDe = {}; const rems = {};
   for (const x of rl) { if (!x.remision) continue; rems[x.remision.remision_id] = x.remision; if (!x.remision.anulada) remDe[x.linea_id] = x.remision; }
   const lineasRem = id => rl.filter(x => x.remision?.remision_id === id).map(x => x.linea_id);
+  const completoRem = id => rl.filter(x => x.remision?.remision_id === id).map(x => x.completado).filter(Boolean).sort().pop();
+  const vivas = Object.values(rems).filter(r => !r.anulada);
+  const prom = xs => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+  const esperas = vivas.map(r => minEntre(completoRem(r.remision_id), r.inicio_despacho)).filter(x => x != null);
+  const cargues = vivas.map(r => minEntre(r.inicio_despacho, r.fin_despacho)).filter(x => x != null);
   const grupos = Object.entries(ls.reduce((g, l) => ((g[l.cliente || 'SIN CLIENTE'] ||= []).push(l), g), {}));
   CACHE.rem = {f, ls, remDe};
   $app.innerHTML = `<label>Fecha de despacho</label><input id="rFecha" type="date" value="${f}">
+    ${vivas.length ? `<div class="tarjeta" style="margin-top:12px"><b>⏱️ Logística del día</b>
+      <div class="fila" style="margin-top:8px;text-align:center">
+        <div><div style="font-size:22px;font-weight:800">${vivas.filter(r => r.fin_despacho).length}/${vivas.length}</div><span class="nota">despachadas</span></div>
+        <div><div style="font-size:22px;font-weight:800">${dur(prom(esperas))}</div><span class="nota">espera prom. (100 % → inicio)</span></div>
+        <div><div style="font-size:22px;font-weight:800">${dur(prom(cargues))}</div><span class="nota">cargue prom. (inicio → fin)</span></div></div>
+      ${tengo('PLANEACION', 'CONSULTA') ? `<button class="boton sec chico" style="margin-top:8px" data-acc="exportarTiempos" data-f="${f}">📥 Tiempos del mes en Excel</button>` : ''}</div>` : ''}
     ${!grupos.length ? `<div class="aviso amarillo" style="margin-top:12px">No hay plan de despacho para ${fecha(f)}.</div>` : ''}
     ${grupos.map(([cli, xs]) => {
       const listas = xs.filter(l => l.estado === 'COMPLETA' && !remDe[l.linea_id]);
       const faltan = xs.filter(l => l.estado !== 'COMPLETA');
       const susRems = Object.values(rems).filter(r => lineasRem(r.remision_id).some(id => xs.find(l => l.linea_id === id)));
       return `<div class="tarjeta" style="margin-top:12px"><h3 style="margin:0 0 6px">${esc(cli)}</h3>
-        <ul class="lista">${xs.map(l => `<li><div class="crece"><b>${esc(l.referencia)}</b><br><span class="nota">${esc(l.codigo || '')} · ${num(l.kits)} kits${l.estiba ? ' · estiba ' + esc(l.estiba) : ''}</span></div>
+        <ul class="lista">${xs.map(l => `<li><div class="crece"><b>${esc(l.referencia)}</b><br><span class="nota">${esc(l.codigo || '')} · ${num(l.kits)} kits${USAR_ESTIBA && l.estiba ? ' · estiba ' + esc(l.estiba) : ''}</span></div>
           ${remDe[l.linea_id] ? `<span class="chip COMPLETA">${esc(remDe[l.linea_id].codigo)}</span>` : l.estado === 'COMPLETA' ? '<span class="chip COMPLETA">100% · sin remisión</span>' : `<span class="nota" style="font-weight:700">${pct(l.piezas_montadas, l.piezas_requeridas)}%</span>`}</li>`).join('')}</ul>
         ${listas.length && tengo('ALISTADOR', 'PLANEACION') ? `<button class="boton" style="margin-top:10px" data-acc="nuevaRemision" data-cli="${esc(cli)}">🚚 Generar remisión (${listas.length} referencia${listas.length > 1 ? 's' : ''})</button>` : ''}
         ${faltan.length ? `<p class="nota">${faltan.length} referencia${faltan.length > 1 ? 's' : ''} todavía no ${faltan.length > 1 ? 'están' : 'está'} al 100 %: ${faltan.length > 1 ? 'quedan' : 'queda'} para otra remisión cuando ${faltan.length > 1 ? 'se completen' : 'se complete'}.</p>` : ''}
         ${susRems.map(r => `<div style="margin-top:12px;padding-top:10px;border-top:1px solid #e6dccb;${r.anulada ? 'opacity:.55' : ''}"><div><b>REM ${esc(r.codigo)}</b> ${r.anulada ? '<span class="chip">ANULADA</span>' : ''}<br>
-          <span class="nota">${esc(r.cliente)} · ${lineasRem(r.remision_id).length} ítem(s)${r.placa ? ' · placa ' + esc(r.placa) : ''} · ${fechaHora(r.creado)}</span></div>
+          <span class="nota">${esc(r.cliente)}${r.entrega_a ? ' → ' + esc(r.entrega_a) : ''} · ${lineasRem(r.remision_id).length} ítem(s)${r.entrega_directa ? ' · entrega directa' : r.placa ? ' · placa ' + esc(r.placa) : ''}</span>
+          ${r.anulada ? '' : `<div class="tiempos">
+            <span>✅ 100 %: <b>${hora(completoRem(r.remision_id)) || '—'}</b></span>
+            <span>▶️ Inicio: <b>${hora(r.inicio_despacho) || '—'}</b>${r.inicio_despacho ? ` <small>(espera ${dur(minEntre(completoRem(r.remision_id), r.inicio_despacho))})</small>` : ''}</span>
+            <span>🏁 Fin: <b>${hora(r.fin_despacho) || '—'}</b>${r.fin_despacho ? ` <small>(cargue ${dur(minEntre(r.inicio_despacho, r.fin_despacho))})</small>` : ''}</span></div>
+          ${tengo('ALISTADOR', 'PLANEACION') && !r.fin_despacho ? `<button class="boton ${r.inicio_despacho ? 'verde' : 'azul'}" style="margin-top:8px" data-acc="despacho" data-ev="${r.inicio_despacho ? 'FIN' : 'INICIO'}" data-id="${r.remision_id}">${r.inicio_despacho ? '🏁 Finalización de despacho' : '▶️ Inicio de despacho'}</button>` : ''}
+          ${tengo('PLANEACION') && r.inicio_despacho ? `<button class="enlace" data-acc="deshacerDespacho" data-id="${r.remision_id}" data-ev="${r.fin_despacho ? 'FIN' : 'INICIO'}">Corregir ${r.fin_despacho ? 'finalización' : 'inicio'}</button>` : ''}`}</div>
           <div class="fila" style="margin-top:6px"><button class="boton chico" style="flex:0 0 auto" data-acc="verRemision" data-id="${r.remision_id}">🖨️ Imprimir</button>
           ${!r.anulada && tengo('ALISTADOR', 'PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="editarRemision" data-id="${r.remision_id}">✏️ Transporte</button>` : ''}
           ${!r.anulada && tengo('PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="anularRemision" data-id="${r.remision_id}">Anular</button>` : ''}</div></div>`).join('')}
@@ -494,36 +525,79 @@ async function vRemisiones(sub) {
   CACHE.rem.rems = rems;
   document.getElementById('rFecha').onchange = e => location.hash = '#/remisiones/' + e.target.value;
 }
-const camposTransporte = (r = {}) => `<div class="fila"><div><label>Transportadora</label><input id="rmTrans" value="${esc(r.transportadora || '')}"></div>
+const camposObs = (r = {}) => `<label>Observación</label><input id="rmObs" value="${esc(r.observaciones || '')}" placeholder="ej. ENTREGADO A INDUSTRIAS METALMAD">`;
+const camposTransporte = (r = {}, conObs = true) => `<div class="fila"><div><label>Transportadora</label><input id="rmTrans" value="${esc(r.transportadora || '')}"></div>
   <div><label>Placa</label><input id="rmPlaca" value="${esc(r.placa || '')}" style="text-transform:uppercase"></div></div>
   <div class="fila"><div><label>Conductor</label><input id="rmCond" value="${esc(r.conductor || '')}"></div>
   <div><label>Cédula</label><input id="rmCed" inputmode="numeric" value="${esc(r.cedula || '')}"></div></div>
-  <label>Observación</label><input id="rmObs" value="${esc(r.observaciones || '')}" placeholder="ej. ENTREGADO A METALMAD">`;
+  ${conObs ? camposObs(r) : ''}`;
 ACC.nuevaRemision = el => {
-  const cli = el.dataset.cli;
+  const cli = el.dataset.cli, d = destinoRemision(cli);
   const xs = CACHE.rem.ls.filter(l => (l.cliente || 'SIN CLIENTE') === cli && l.estado === 'COMPLETA' && !CACHE.rem.remDe[l.linea_id]);
   abrirModal(`<h3>Nueva remisión · ${esc(cli)}</h3><p class="nota">Despacho del ${fecha(CACHE.rem.f)}. Desmarque lo que no va en este viaje.</p>
     <ul class="lista">${xs.map(l => `<li><label style="margin:0;display:flex;gap:10px;align-items:center;width:100%"><input type="checkbox" class="rmL" value="${l.linea_id}" checked style="width:22px;height:22px">
-      <span><b>${esc(l.referencia)}</b><br><span class="nota">${esc(l.codigo || '')} · ${num(l.kits)} kits${l.estiba ? ' · estiba ' + esc(l.estiba) : ''}</span></span></label></li>`).join('')}</ul>
-    <label>Cliente en la remisión</label><input id="rmCli" value="${esc(cli === 'SIN CLIENTE' ? '' : cli)}">
-    ${camposTransporte()}
+      <span><b>${esc(l.referencia)}</b><br><span class="nota">${esc(l.codigo || '')} · ${num(l.kits)} kits${USAR_ESTIBA && l.estiba ? ' · estiba ' + esc(l.estiba) : ''}</span></span></label></li>`).join('')}</ul>
+    <label>Cliente (se factura a)</label><input id="rmCli" value="${esc(d.cliente)}">
+    <label>Se entrega físicamente a</label><input id="rmEnt" value="${esc(d.entrega)}" placeholder="vacío = al mismo cliente">
+    <label style="display:flex;gap:10px;align-items:center;margin-top:12px"><input type="checkbox" id="rmDir" ${d.directa ? 'checked' : ''} style="width:22px;height:22px"> Entrega directa, sin conductor (ej. Thamara, al lado)</label>
+    <div id="rmTransBox" style="${d.directa ? 'display:none' : ''}">${camposTransporte({}, false)}</div>
+    ${camposObs()}
     <button class="boton" data-acc="crearRemision">🖨️ Generar e imprimir</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+  const box = document.getElementById('rmTransBox');
+  const obsAuto = () => { const o = document.getElementById('rmObs'); if (o && !o.dataset.tocado) o.value = val('rmEnt') ? 'ENTREGADO A ' + val('rmEnt').toUpperCase() : ''; };
+  document.getElementById('rmDir').onchange = e => { box.style.display = e.target.checked ? 'none' : ''; };
+  const o = document.getElementById('rmObs'); o.oninput = () => o.dataset.tocado = 1;
+  document.getElementById('rmEnt').oninput = obsAuto;
+  obsAuto();
 };
 ACC.crearRemision = btn => {
   const ids = [...document.querySelectorAll('.rmL:checked')].map(c => Number(c.value));
   if (!ids.length) return toast('Escoja al menos una referencia', 'alerta');
   if (!val('rmCli')) return toast('Escriba el cliente', 'alerta');
+  const directa = document.getElementById('rmDir').checked;
+  if (!directa && (!val('rmPlaca') || !val('rmCond'))) return toast('Escriba la placa y el conductor (o marque entrega directa)', 'alerta');
   const w = window.open('', '_blank');   // se abre ya para que el navegador no la bloquee
   conBoton(btn, async () => {
     try {
       const [r] = await rpc('crear_remision', {p_fecha: CACHE.rem.f, p_cliente: val('rmCli').toUpperCase(), p_lineas: ids,
-        p_transportadora: val('rmTrans'), p_placa: val('rmPlaca'), p_conductor: val('rmCond'), p_cedula: val('rmCed'), p_observaciones: val('rmObs').toUpperCase()});
+        p_transportadora: val('rmTrans'), p_placa: val('rmPlaca'), p_conductor: val('rmCond'), p_cedula: val('rmCed'), p_observaciones: val('rmObs').toUpperCase(),
+        p_entrega_a: val('rmEnt').toUpperCase(), p_entrega_directa: directa});
       cerrarModal(); toast('Remisión ' + r.codigo + ' generada');
       await imprimirRemision(r.remision_id, w);
       vRemisiones(CACHE.rem.f);
     } catch (e) { w?.close(); }
   });
 };
+ACC.despacho = el => {
+  const ev = el.dataset.ev, r = CACHE.rem.rems[el.dataset.id];
+  abrirModal(`<div style="text-align:center"><div style="font-size:54px">${ev === 'INICIO' ? '▶️' : '🏁'}</div>
+    <h2>${ev === 'INICIO' ? 'Inicio' : 'Finalización'} de despacho</h2><p>REM <b>${esc(r.codigo)}</b> · ${esc(r.entrega_a || r.cliente)}</p>
+    <p class="nota">Se registra la hora actual: <b>${hora(new Date().toISOString())}</b></p></div>
+    <label>Observación (opcional)</label><input id="dpObs" placeholder="${ev === 'INICIO' ? 'ej. camión llegó tarde' : 'ej. faltó una arañita'}">
+    <button class="boton ${ev === 'INICIO' ? 'azul' : 'verde'}" data-acc="confirmarDespacho" data-ev="${ev}" data-id="${r.remision_id}">Registrar ${ev === 'INICIO' ? 'inicio' : 'finalización'}</button>
+    <button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+};
+ACC.confirmarDespacho = btn => conBoton(btn, async () => {
+  const t = await rpc('marcar_despacho', {p_id: Number(btn.dataset.id), p_evento: btn.dataset.ev, p_obs: val('dpObs')});
+  cerrarModal(); toast((btn.dataset.ev === 'INICIO' ? 'Inicio' : 'Finalización') + ' de despacho: ' + hora(t)); vRemisiones(CACHE.rem.f);
+});
+ACC.deshacerDespacho = async el => {
+  if (!confirm(el.dataset.ev === 'FIN' ? '¿Borrar la hora de finalización?' : '¿Borrar la hora de inicio (y de finalización)?')) return;
+  await rpc('deshacer_despacho', {p_id: Number(el.dataset.id), p_evento: el.dataset.ev});
+  toast('Tiempo corregido'); vRemisiones(CACHE.rem.f);
+};
+ACC.exportarTiempos = btn => conBoton(btn, async () => {
+  const m = btn.dataset.f.slice(0, 7), fin = new Date(+m.slice(0, 4), +m.slice(5, 7), 0).getDate();
+  const xs = await q(sb.from('v_tiempos_despacho').select('*').gte('fecha', m + '-01').lte('fecha', `${m}-${fin}`).order('fecha').order('codigo'));
+  if (!xs.length) return toast('No hay remisiones en ese mes', 'alerta');
+  const fh = s => s ? new Date(s).toLocaleString('es-CO') : '';
+  const filas = xs.map(x => ({'Fecha despacho': x.fecha, 'REM': x.codigo, 'Cliente': x.cliente, 'Entregado a': x.entrega_a || x.cliente,
+    'Entrega directa': x.entrega_directa ? 'Sí' : 'No', 'Placa': x.placa || '', 'Conductor': x.conductor || '', 'Ítems': x.items,
+    'Hora 100 %': fh(x.completo_100), 'Inicio despacho': fh(x.inicio_despacho), 'Fin despacho': fh(x.fin_despacho),
+    'Espera (min)': x.espera_min, 'Cargue (min)': x.cargue_min, 'Total 100 % → fin (min)': x.total_min}));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(filas), 'Tiempos ' + m);
+  XLSX.writeFile(wb, `Tiempos de despacho ${m}.xlsx`);
+});
 ACC.verRemision = el => imprimirRemision(Number(el.dataset.id));
 ACC.editarRemision = el => {
   const r = CACHE.rem.rems[el.dataset.id];
@@ -549,18 +623,21 @@ async function imprimirRemision(id, w) {
   w = w || window.open('', '_blank');
   if (!w) return toast('Permita las ventanas emergentes para imprimir', 'alerta');
   w.document.write('<p style="font-family:Arial">Preparando remisión…</p>');
-  const [[r], rl] = await Promise.all([q(sb.from('remision').select('*').eq('remision_id', id)), q(sb.from('remision_linea').select('linea_id').eq('remision_id', id))]);
+  const [[r], rl] = await Promise.all([q(sb.from('remision').select('*').eq('remision_id', id)), q(sb.from('remision_linea').select('linea_id,completado').eq('remision_id', id))]);
   const ls = await q(sb.from('v_avance_linea').select('*').in('linea_id', rl.map(x => x.linea_id)));
   const sinCod = [...new Set(ls.filter(l => !l.codigo).map(l => l.referencia_id))];
   const cods = sinCod.length ? await q(sb.from('referencia_codigo').select('codigo,referencia_id').in('referencia_id', sinCod)) : [];
   const codDe = l => l.codigo || cods.find(c => c.referencia_id === l.referencia_id)?.codigo || '';
   ls.sort((a, b) => (a.referencia || '').localeCompare(b.referencia || ''));
-  const filas = ls.map((l, i) => ({i: i + 1, cod: codDe(l), des: (l.referencia || '').toUpperCase(), cant: l.kits}));
+  const compDe = id => rl.find(x => x.linea_id === id)?.completado;
+  const fc = s => { if (!s) return ''; const d = new Date(s); return `${d.getDate()}/${d.getMonth() + 1} ${hora(s)}`; };
+  const filas = ls.map((l, i) => ({i: i + 1, cod: codDe(l), des: (l.referencia || '').toUpperCase(), cant: l.kits, comp: fc(compDe(l.linea_id))}));
   while (filas.length < 10) filas.push({i: filas.length + 1});
-  const estibas = [...new Set(ls.map(l => l.estiba).filter(Boolean))];
+  const estibas = USAR_ESTIBA ? [...new Set(ls.map(l => l.estiba).filter(Boolean))] : [];
   const f = new Date(r.fecha + 'T12:00'), fTxt = `${f.getDate()}/${f.getMonth() + 1}/${f.getFullYear()}`;
+  const fdia = s => { if (!s) return ''; const d = new Date(s); return `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`; };
   const logo = new URL('logo-cwp.png?v=1', location.href).href;
-  const transp = [r.transportadora && 'Transportadora: <b>' + esc(r.transportadora) + '</b>', r.placa && 'Placa: <b>' + esc(r.placa) + '</b>',
+  const transp = r.entrega_directa ? 'Entrega directa' + (r.entrega_a ? ' a <b>' + esc(r.entrega_a) + '</b>' : '') + ' · sin conductor' : [r.transportadora && 'Transportadora: <b>' + esc(r.transportadora) + '</b>', r.placa && 'Placa: <b>' + esc(r.placa) + '</b>',
     r.conductor && 'Conductor: <b>' + esc(r.conductor) + '</b>', r.cedula && 'C.C. <b>' + esc(r.cedula) + '</b>'].filter(Boolean).join(' &nbsp;·&nbsp; ');
   const css = `@page{size:letter;margin:14mm 14mm}body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:0;font-size:11px}
     .hoja{max-width:720px;margin:0 auto;position:relative}.logo{height:62px;margin:0 0 14px 30px}
@@ -584,14 +661,15 @@ async function imprimirRemision(id, w) {
       <span>CLIENTE:</span><span>${esc(r.cliente)}</span><span></span><span></span>
       <span>OBSERVACION:</span><span class="az">${esc(r.observaciones || '')}${r.anulada ? ' — ANULADA: ' + esc(r.motivo_anulacion || '') : ''}</span><span></span><span></span></div>
     ${transp ? `<div class="trans">${transp}</div>` : ''}
-    <table class="it"><tr><th style="width:40px">ITEM</th><th style="width:90px">CÓDIGO</th><th class="c">DESCRIPCIÓN</th><th class="c" style="width:45px">CANT</th><th class="c" style="width:85px">F. RECIBO</th><th class="c" style="width:95px">FIRMA</th></tr>
-      ${filas.map(x => `<tr><td class="c">${x.i}</td><td>${esc(x.cod || '')}</td><td class="c">${esc(x.des || '')}</td><td class="c">${x.cant != null ? num(x.cant) : ''}</td><td class="l"><div></div></td><td class="l"><div></div></td></tr>`).join('')}</table>
+    <table class="it"><tr><th style="width:40px">ITEM</th><th style="width:90px">CÓDIGO</th><th class="c">DESCRIPCIÓN</th><th class="c" style="width:45px">CANT</th><th class="c" style="width:78px">KIT 100%</th><th class="c" style="width:85px">F. RECIBO</th><th class="c" style="width:95px">FIRMA</th></tr>
+      ${filas.map(x => `<tr><td class="c">${x.i}</td><td>${esc(x.cod || '')}</td><td class="c">${esc(x.des || '')}</td><td class="c">${x.cant != null ? num(x.cant) : ''}</td><td class="c" style="font-size:10px">${x.comp || ''}</td><td class="l"><div></div></td><td class="l"><div></div></td></tr>`).join('')}</table>
     <div class="firma">FIRMA RESPONSABLE____________________</div>
     <div class="sep"></div>
     <table class="cwp"><tr><th colspan="5">CWP</th></tr>
       <tr><th colspan="1" style="width:24%">INICIO DE DESPACHO</th><th style="width:24%">OBSERVACIONES</th><td class="sin" style="width:4%"></td><th style="width:24%">TERMINACION DESPACHO</th><th style="width:24%">OBSERVACIONES</th></tr>
-      <tr><td>FECHA :</td><td rowspan="2"></td><td class="sin"></td><td>FECHA :</td><td rowspan="2"></td></tr>
-      <tr><td>HORA :</td><td class="sin"></td><td>HORA :</td></tr></table>
+      <tr><td>FECHA : <b>${fdia(r.inicio_despacho)}</b></td><td rowspan="2" style="font-size:10px">${esc(r.inicio_obs || '')}</td><td class="sin"></td><td>FECHA : <b>${fdia(r.fin_despacho)}</b></td><td rowspan="2" style="font-size:10px">${esc(r.fin_obs || '')}</td></tr>
+      <tr><td>HORA : <b>${hora(r.inicio_despacho)}</b></td><td class="sin"></td><td>HORA : <b>${hora(r.fin_despacho)}</b></td></tr>
+      ${r.inicio_despacho && r.fin_despacho ? `<tr><td colspan="5" class="sin" style="font-size:10px;padding-top:6px">Tiempo de cargue: <b>${dur(minEntre(r.inicio_despacho, r.fin_despacho))}</b> · espera desde el 100 %: <b>${dur(minEntre([...rl.map(x => x.completado)].filter(Boolean).sort().pop(), r.inicio_despacho))}</b></td></tr>` : ''}</table>
     <div class="er"><div>ENTREGA :<span></span></div><div>RECIBE :<span></span></div></div>
     <div class="nota"><b>NOTA :</b><div class="r" style="margin-top:-6px"></div><div class="r"></div><div class="r"></div><div class="r"></div></div>
     <div class="est"><div style="margin-left:40px">ESTIBAS ENTREGADAS</div><div>ESTIBAS :<span>${estibas.length ? num(estibas.length) + ' (N.º ' + estibas.map(esc).join(', ') + ')' : ''}</span></div><div>ARAÑITAS :<span></span></div></div>
@@ -631,7 +709,7 @@ async function imprimirActa(lineaId) {
     <button onclick="print()" style="float:right;padding:8px 14px;font-size:14px">🖨️ Imprimir</button>
     <h1>ACTA DE ALISTAMIENTO Y DESPACHO</h1><div>Colombian Woods Premium S.A.</div>
     <div class="cab"><div><b>Referencia:</b> ${esc(l.referencia)}<br><b>Cliente:</b> ${esc(l.cliente || '')}<br><b>OP:</b> ${esc(l.op || '—')}</div>
-      <div><b>Fecha de despacho:</b> ${fecha(l.fecha)}<br><b>Kits:</b> ${num(l.kits)}<br><b>Estiba N.º:</b> ${esc(l.estiba || '______')}</div>
+      <div><b>Fecha de despacho:</b> ${fecha(l.fecha)}<br><b>Kits:</b> ${num(l.kits)}${USAR_ESTIBA ? `<br><b>Estiba N.º:</b> ${esc(l.estiba || '______')}` : ''}</div>
       <div><b>Avance:</b> <span class="${l.estado === 'COMPLETA' ? 'ok' : 'mal'}">${pct(l.piezas_montadas, l.piezas_requeridas)}% ${l.estado === 'COMPLETA' ? '— COMPLETO' : '— INCOMPLETO'}</span><br>
       <b>Piezas:</b> ${num(l.piezas_montadas)} de ${num(l.piezas_requeridas)}<br><b>Cierre:</b> ${fin ? fechaHora(fin) : '—'}</div></div>
     <h2>Carta de producción — piezas montadas</h2>
@@ -652,7 +730,7 @@ async function imprimirActa(lineaId) {
 ACC.acta = el => imprimirActa(Number(el.dataset.id));
 function avisoCompleta(l) {
   abrirModal(`<div style="text-align:center"><div style="font-size:64px">✅</div><h2>¡${esc(l.referencia)} al 100%!</h2>
-    <p>${num(l.piezas_requeridas)} piezas montadas${l.estiba ? ' en la estiba ' + esc(l.estiba) : ''}.</p>
+    <p>${num(l.piezas_requeridas)} piezas montadas${USAR_ESTIBA && l.estiba ? ' en la estiba ' + esc(l.estiba) : ''}.</p>
     <p class="nota">Imprima el acta con la carta de producción y las novedades para pegarla en la estiba y archivarla.</p></div>
     <button class="boton verde" data-acc="acta" data-id="${l.linea_id}">🖨️ Imprimir acta de despacho</button>
     <button class="boton azul" data-acc="ir" data-ruta="remisiones/${l.fecha}">🚚 Ir a la remisión de despacho</button>
@@ -710,7 +788,7 @@ ACC.imprimirLinea = async () => {
   const {l, items} = CACHE.linea, m = await maestros();
   const zonas = Object.fromEntries(m.zonas.map(z => [z.zona_id, z.nombre]));
   imprimir('Alistamiento ' + l.referencia, `<h1>${esc(l.referencia)} — ${num(l.kits)} kits</h1>
-    <p>${esc(l.cliente || '')} · Despacho ${fecha(l.fecha)}${l.op ? ' · OP ' + esc(l.op) : ''} · Estiba: ${esc(l.estiba || '______')}</p>
+    <p>${esc(l.cliente || '')} · Despacho ${fecha(l.fecha)}${l.op ? ' · OP ' + esc(l.op) : ''}${USAR_ESTIBA ? ' · Estiba: ' + esc(l.estiba || '______') : ''}</p>
     <table><tr><th class="c">✓</th><th>Parte</th><th>#</th><th>Pieza</th><th>Medidas (cm)</th><th>Requeridas</th><th>Faltan</th><th>Zona</th></tr>
     ${items.map(a => `<tr><td class="c">${a.estado === 'COMPLETA' ? '✓' : ''}</td><td>${esc(a.pieza.parte || '')}</td><td>${a.pieza.num}</td><td>${esc(a.pieza.nombre || '')}</td>
     <td>${medidas(a.pieza)}</td><td>${num(a.requeridas)}</td><td>${a.estado === 'INCOMPLETA' ? num(a.faltan) : ''}</td><td>${esc(zonas[a.zona_id] || '')}</td></tr>`).join('')}</table>
@@ -732,7 +810,7 @@ async function vFaltantes(sub) {
       `<div class="cifra"><b>${num(xs.reduce((s, x) => s + x.faltan, 0))}</b><span>piezas en ${esc(z)}</span></div>`).join('') || '<div class="aviso verde">No hay piezas faltantes 🎉</div>'}</div>
     ${Object.entries(porZona).map(([z, xs]) => `<h3>${esc(z)}</h3><div class="desliza"><table class="tabla">
       <tr><th>Despacho</th><th>Referencia</th><th>Parte</th><th>Pieza</th><th>Medidas</th><th class="derecha">Faltan</th><th>Nota</th><th>Reportó</th></tr>
-      ${xs.map(x => `<tr><td>${fecha(x.fecha)}</td><td>${esc(x.referencia)}${x.estiba ? ' · E' + esc(x.estiba) : ''}</td><td>${esc(x.parte || '')}</td><td>${esc(x.pieza || '#' + x.num)}</td>
+      ${xs.map(x => `<tr><td>${fecha(x.fecha)}</td><td>${esc(x.referencia)}${USAR_ESTIBA && x.estiba ? ' · E' + esc(x.estiba) : ''}</td><td>${esc(x.parte || '')}</td><td>${esc(x.pieza || '#' + x.num)}</td>
       <td>${medidas(x)}</td><td class="derecha"><b>${num(x.faltan)}</b></td><td>${esc(x.nota || '')}</td><td>${esc(x.reportado_por || '')} ${fechaHora(x.actualizado)}</td></tr>`).join('')}
       </table></div>`).join('')}`;
   document.getElementById('fFecha').onchange = e => location.hash = '#/faltantes/' + e.target.value;
@@ -763,7 +841,7 @@ async function vTablero(sub) {
     <div class="tab-total" style="background:${colorPct(pct(tm, tr))}">DESPACHO ${fecha(f).toUpperCase()} · <b>${pct(tm, tr)}%</b> · ${ls.filter(l => l.estado === 'COMPLETA').length}/${ls.length} completas</div>
     ${ls.length ? `<div class="tablero">${ls.map(l => { const p = pct(l.piezas_montadas, l.piezas_requeridas);
       return `<div class="tab" style="--p:${p}%;--c:${colorPct(p)}"><div class="tab-p">${p}%</div><div class="tab-n">${esc(l.referencia)}</div>
-      <div class="tab-s">${esc(l.cliente || '')}${l.estiba ? ' · Estiba ' + esc(l.estiba) : ''}${l.incompletas ? ' · ⚠ ' + l.incompletas + ' con faltantes' : ''}</div></div>`; }).join('')}</div>`
+      <div class="tab-s">${esc(l.cliente || '')}${USAR_ESTIBA && l.estiba ? ' · Estiba ' + esc(l.estiba) : ''}${l.incompletas ? ' · ⚠ ' + l.incompletas + ' con faltantes' : ''}</div></div>`; }).join('')}</div>`
       : '<div class="aviso amarillo">No hay plan de despacho para esta fecha.</div>'}`;
   document.getElementById('tFecha').onchange = e => location.hash = '#/tablero/' + e.target.value;
   clearTimeout(CACHE.refresco);
