@@ -538,12 +538,11 @@ async function vRemisiones(sub) {
   CACHE.rem.rems = rems;
   document.getElementById('rFecha').onchange = e => location.hash = '#/remisiones/' + e.target.value;
 }
-const camposObs = (r = {}) => `<label>Observación (opcional)</label><input id="rmObs" value="${esc(r.observaciones || '')}" placeholder="ej. cliente pidió entregar antes de las 3 p.m.">`;
-const camposTransporte = (r = {}, conObs = true) => `<div class="fila"><div><label>Transportadora</label><input id="rmTrans" value="${esc(r.transportadora || '')}"></div>
+const camposTransporte = (r = {}, conObs = false) => `<div class="fila"><div><label>Transportadora</label><input id="rmTrans" value="${esc(r.transportadora || '')}"></div>
   <div><label>Placa</label><input id="rmPlaca" value="${esc(r.placa || '')}" style="text-transform:uppercase"></div></div>
   <div class="fila"><div><label>Conductor</label><input id="rmCond" value="${esc(r.conductor || '')}"></div>
   <div><label>Cédula</label><input id="rmCed" inputmode="numeric" value="${esc(r.cedula || '')}"></div></div>
-  ${conObs ? camposObs(r) : ''}`;
+  `;
 ACC.nuevaRemision = el => {
   const cli = el.dataset.cli, d = destinoRemision(cli);
   const xs = CACHE.rem.ls.filter(l => (l.cliente || 'SIN CLIENTE') === cli && l.estado === 'COMPLETA' && !CACHE.rem.remDe[l.linea_id]);
@@ -556,7 +555,6 @@ ACC.nuevaRemision = el => {
     <label>Entregar en</label><input id="rmEnt" value="${esc(d.entrega)}" placeholder="vacío = al mismo cliente">
     <label style="display:flex;gap:10px;align-items:center;margin-top:12px"><input type="checkbox" id="rmDir" ${d.directa ? 'checked' : ''} style="width:22px;height:22px"> Entrega directa, sin conductor (ej. Thamara, al lado)</label>
     <div id="rmTransBox" style="${d.directa ? 'display:none' : ''}">${camposTransporte({}, false)}</div>
-    ${camposObs()}
     <button class="boton" data-acc="crearRemision">🖨️ Generar e imprimir</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
   const box = document.getElementById('rmTransBox');
   document.getElementById('rmDir').onchange = e => { box.style.display = e.target.checked ? 'none' : ''; };
@@ -573,7 +571,7 @@ ACC.crearRemision = btn => {
   conBoton(btn, async () => {
     try {
       const [r] = await rpc('crear_remision', {p_fecha: CACHE.rem.f, p_cliente: val('rmCli').toUpperCase(), p_lineas: ids,
-        p_transportadora: val('rmTrans'), p_placa: val('rmPlaca'), p_conductor: val('rmCond'), p_cedula: val('rmCed'), p_observaciones: val('rmObs').toUpperCase(),
+        p_transportadora: val('rmTrans'), p_placa: val('rmPlaca'), p_conductor: val('rmCond'), p_cedula: val('rmCed'), p_observaciones: null,
         p_entrega_a: val('rmEnt').toUpperCase(), p_entrega_directa: directa, p_paquetes: paq});
       cerrarModal(); toast('Remisión ' + r.codigo + ' generada');
       await imprimirRemision(r.remision_id, w);
@@ -636,7 +634,7 @@ ACC.editarRemision = el => {
     <button class="boton" data-acc="guardarRemision" data-id="${r.remision_id}">Guardar</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
 };
 ACC.guardarRemision = btn => conBoton(btn, async () => {
-  await rpc('editar_remision', {p_id: Number(btn.dataset.id), p_transportadora: val('rmTrans'), p_placa: val('rmPlaca'), p_conductor: val('rmCond'), p_cedula: val('rmCed'), p_observaciones: val('rmObs').toUpperCase()});
+  await rpc('editar_remision', {p_id: Number(btn.dataset.id), p_transportadora: val('rmTrans'), p_placa: val('rmPlaca'), p_conductor: val('rmCond'), p_cedula: val('rmCed'), p_observaciones: null});
   cerrarModal(); toast('Remisión actualizada'); vRemisiones(CACHE.rem.f);
 });
 ACC.anularRemision = el => {
@@ -677,7 +675,7 @@ async function imprimirRemision(id, w) {
     <div class="cab"><span>FECHA:</span><span>${fTxt}</span>
       <span>CLIENTE:</span><span>${esc(r.cliente)}</span>
       <span>ENTREGAR EN:</span><span class="az">${esc(r.entrega_a || r.cliente)}</span>
-      ${r.observaciones || r.anulada ? `<span>OBSERVACIÓN:</span><span>${esc(r.observaciones || '')}${r.anulada ? ' — ANULADA: ' + esc(r.motivo_anulacion || '') : ''}</span>` : ''}
+      ${r.anulada ? `<span>ANULADA:</span><span>${esc(r.motivo_anulacion || '')}</span>` : ''}
       ${r.oc ? `<span>OC:</span><span>${esc(r.oc)}</span>` : ''}</div>
     ${transp ? `<div class="trans">${transp}</div>` : ''}
     <table class="it"><tr><th style="width:38px" class="c">ITEM</th><th style="width:80px">CÓDIGO</th><th>DESCRIPCIÓN</th><th class="c" style="width:58px">CANT. KITS</th><th class="c" style="width:62px">PAQUETES</th>${interna ? '<th class="c" style="width:84px">KIT 100%</th>' : ''}</tr>
