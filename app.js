@@ -186,7 +186,7 @@ document.getElementById('btnAvisos').onclick = async () => {
   revisarAvisos(true);
 };
 const TABLAS_RESPALDO = [['referencia', 'referencia_id'], ['pieza', 'pieza_id'], ['referencia_codigo', 'codigo'], ['plan_despacho', 'plan_id'], ['plan_linea', 'linea_id'],
-  ['alistamiento', 'alist_id'], ['alistamiento_log', 'log_id'], ['aviso', 'aviso_id'], ['remision', 'remision_id'], ['remision_linea', 'remision_id'], ['parametro', 'clave'], ['devolucion', 'devolucion_id'], ['causal', 'causal_id'], ['operario', 'operario_id'], ['zona', 'zona_id'], ['parte', 'nombre'], ['perfiles', 'id']];
+  ['alistamiento', 'alist_id'], ['alistamiento_log', 'log_id'], ['aviso', 'aviso_id'], ['remision', 'remision_id'], ['remision_linea', 'remision_id'], ['parametro', 'clave'], ['devolucion', 'devolucion_id'], ['causal', 'causal_id'], ['operario', 'operario_id'], ['historial', 'hist_id'], ['zona', 'zona_id'], ['parte', 'nombre'], ['perfiles', 'id']];
 async function leerTodo(tabla, orden) {
   const filas = [];
   for (let desde = 0; ; desde += 1000) {
@@ -229,6 +229,7 @@ const MODULOS = [
   {id: 'tablero', nombre: 'Tablero de alistamiento', icono: '🖥️', roles: ['ALISTADOR', 'DESPACHO', 'PLANEACION', 'PRODUCCION', 'CONSULTA'], f: vTablero},
   {id: 'remisiones', nombre: 'Remisiones de despacho', icono: '🚚', roles: ['ALISTADOR', 'DESPACHO', 'PLANEACION', 'CONSULTA'], f: vRemisiones},
   {id: 'calidad', nombre: 'Devoluciones y calidad', icono: '↩️', roles: ['DESPACHO', 'PLANEACION', 'PRODUCCION', 'CONSULTA'], f: vCalidad},
+  {id: 'historial', nombre: 'Historial', icono: '📜', roles: ['DESPACHO', 'PLANEACION', 'PRODUCCION', 'CONSULTA'], f: vHistorial},
   {id: 'avance', nombre: 'Avance del día', icono: '📊', roles: ['DESPACHO', 'PLANEACION', 'PRODUCCION', 'CONSULTA'], f: vAvance},
   {id: 'cartas', nombre: 'Cartas de producción', icono: '📐', roles: ['PLANEACION'], f: vCartas},
   {id: 'config', nombre: 'Configuración', icono: '⚙️', roles: ['ADMIN'], f: vConfig},
@@ -498,7 +499,9 @@ async function vRemisiones(sub) {
   const esperas = vivas.map(r => minEntre(completoRem(r.remision_id), r.inicio_despacho)).filter(x => x != null);
   const cargues = vivas.map(r => minEntre(r.inicio_despacho, r.fin_despacho)).filter(x => x != null);
   const grupos = Object.entries(ls.reduce((g, l) => ((g[l.cliente || 'SIN CLIENTE'] ||= []).push(l), g), {}));
-  CACHE.rem = {f, ls, remDe, rl};
+  const retr = ls.length ? await q(sb.from('plan_linea').select('linea_id,retraso_causa,retraso_nota').in('linea_id', ls.map(l => l.linea_id))) : [];
+  const retDe = id => retr.find(x => x.linea_id === id) || {};
+  CACHE.rem = {f, ls, remDe, rl, retDe};
   const devs = Object.keys(rems).length ? await q(sb.from('v_devoluciones').select('devolucion_id,remision_id,estado,decision').in('remision_id', Object.keys(rems).map(Number))) : [];
   const devDe = id => devs.filter(d => d.remision_id === id);
   const abiertas = id => devDe(id).filter(d => d.estado === 'PENDIENTE' || d.estado === 'VENCIDA').length;
@@ -524,8 +527,10 @@ async function vRemisiones(sub) {
       const faltan = xs.filter(l => l.estado !== 'COMPLETA');
       const susRems = Object.values(rems).filter(r => lineasRem(r.remision_id).some(id => xs.find(l => l.linea_id === id)));
       return `<div class="tarjeta" style="margin-top:12px"><h3 style="margin:0 0 6px">${esc(cli)}</h3>
-        <ul class="lista">${xs.map(l => `<li><div class="crece"><b>${esc(l.referencia)}</b><br><span class="nota">${esc(l.codigo || '')} · ${num(l.kits)} kits${USAR_ESTIBA && l.estiba ? ' · estiba ' + esc(l.estiba) : ''}</span></div>
-          ${remDe[l.linea_id] ? `<span class="chip COMPLETA">${esc(remDe[l.linea_id].codigo)}</span>` : l.estado === 'COMPLETA' ? '<span class="chip COMPLETA">100% · sin remisión</span>' : `<span class="nota" style="font-weight:700">${pct(l.piezas_montadas, l.piezas_requeridas)}%</span>`}</li>`).join('')}</ul>
+        <ul class="lista">${xs.map(l => `<li style="flex-wrap:wrap"><div class="crece"><b>${esc(l.referencia)}</b><br><span class="nota">${esc(l.codigo || '')} · ${num(l.kits)} kits${USAR_ESTIBA && l.estiba ? ' · estiba ' + esc(l.estiba) : ''}</span></div>
+          ${remDe[l.linea_id] ? `<span class="chip COMPLETA">${esc(remDe[l.linea_id].codigo)}</span>` : l.estado === 'COMPLETA' ? '<span class="chip COMPLETA">100% · sin remisión</span>' : `<span class="nota" style="font-weight:700">${pct(l.piezas_montadas, l.piezas_requeridas)}%</span>`}
+          ${retDe(l.linea_id).retraso_causa ? `<div style="flex-basis:100%"><span class="chip INCOMPLETA">⏸️ ${esc(retDe(l.linea_id).retraso_causa)}</span> <span class="nota">${esc(retDe(l.linea_id).retraso_nota || '')}</span></div>` : ''}
+          ${l.estado === 'COMPLETA' && tengo('DESPACHO', 'PLANEACION') ? `<button class="enlace" style="flex-basis:100%;text-align:left" data-acc="retraso" data-l="${l.linea_id}">⏸️ ${retDe(l.linea_id).retraso_causa ? 'Cambiar causa del cliente' : 'El cliente no recoge / no recibe'}</button>` : ''}</li>`).join('')}</ul>
         ${listas.length && !tengo('DESPACHO', 'PLANEACION') ? `<p class="nota" style="margin-top:8px">🚚 ${listas.length} referencia(s) al 100 % esperando que Despacho genere la remisión.</p>` : ''}
         ${listas.length && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton" style="margin-top:10px" data-acc="nuevaRemision" data-cli="${esc(cli)}">🚚 Generar remisión (${listas.length} referencia${listas.length > 1 ? 's' : ''})</button>` : ''}
         ${faltan.length ? `<p class="nota">${faltan.length} referencia${faltan.length > 1 ? 's' : ''} todavía no ${faltan.length > 1 ? 'están' : 'está'} al 100 %: ${faltan.length > 1 ? 'quedan' : 'queda'} para otra remisión cuando ${faltan.length > 1 ? 'se completen' : 'se complete'}.</p>` : ''}
@@ -543,7 +548,9 @@ async function vRemisiones(sub) {
           <div class="fila" style="margin-top:6px"><button class="boton chico" style="flex:0 0 auto" data-acc="verRemision" data-id="${r.remision_id}">🖨️ Imprimir</button>
           <button class="boton chico" style="flex:0 0 auto;background:#25d366" data-acc="compartirRemision" data-id="${r.remision_id}">📤 WhatsApp</button>
           ${!r.anulada && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="editarRemision" data-id="${r.remision_id}">✏️ Transporte</button>` : ''}
-          ${!r.anulada && r.estado === 'EMITIDA' && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton chico" style="flex:0 0 auto" data-acc="recepcion" data-id="${r.remision_id}">📥 Recepción</button>` : ''}
+          ${!r.anulada && r.estado === 'EMITIDA' && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton chico" style="flex:0 0 auto" data-acc="recepcion" data-id="${r.remision_id}" data-ab="${abiertas(r.remision_id)}">✍️ Recibida</button>` : ''}
+          ${!r.anulada && r.estado !== 'PENDIENTE' && abiertas(r.remision_id) && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="partir" data-id="${r.remision_id}">✂️ Partir remisión</button>` : ''}
+          <button class="boton sec chico" style="flex:0 0 auto" data-acc="historialRem" data-id="${r.remision_id}">📜 Historial</button>
           ${!r.anulada && r.estado === 'PENDIENTE' && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton verde chico" style="flex:0 0 auto" data-acc="firmarPendiente" data-id="${r.remision_id}" data-ab="${abiertas(r.remision_id)}">✍️ Firmar recibida</button>` : ''}
           ${!r.anulada && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="nuevaDevolucion" data-id="${r.remision_id}">↩️ Devolución</button>` : ''}
           ${!r.anulada && tengo('PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="anularRemision" data-id="${r.remision_id}">Anular</button>` : ''}
@@ -778,31 +785,44 @@ const opciones = (xs, id, nom, sel, vacio = '— escoja —') => `<option value=
 
 // --- recepción de la remisión ---
 ACC.recepcion = el => {
+  const id = Number(el.dataset.id), r = CACHE.rem.rems[id], ab = Number(el.dataset.ab);
+  abrirModal(`<h3>✍️ Remisión recibida · REM ${esc(r.codigo)}</h3><p>${esc(r.entrega_a || r.cliente)} recibió y firmó la remisión.</p>
+    ${ab ? `<div class="aviso amarillo">Tiene ${ab} devolución(es) abierta(s). Si se resuelven en <b>menos de 24 horas</b>, la remisión queda igual: márquela recibida. Si se van a demorar, use mejor <b>✂️ Partir remisión</b> para dejar por fuera los kits afectados.</div>` : ''}
+    <label>Nombre de quien recibe</label><input id="rcNom" placeholder="opcional">
+    <button class="boton verde" data-acc="guardarRecepcion" data-id="${id}">Marcar recibida</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+};
+ACC.partir = async el => {
   const id = Number(el.dataset.id), r = CACHE.rem.rems[id];
   const items = CACHE.rem.rl.filter(x => x.remision?.remision_id === id).map(x => ({...x, l: CACHE.rem.ls.find(l => l.linea_id === x.linea_id)})).filter(x => x.l);
-  abrirModal(`<h3>📥 Recepción · REM ${esc(r.codigo)}</h3><p class="nota">${esc(r.entrega_a || r.cliente)}. Escriba cuántos kits recibió el cliente <b>a conformidad</b>.</p>
-    <ul class="lista">${items.map(x => { const d = x.kits ?? x.l.kits; return `<li><div class="crece"><b>${esc(x.l.referencia)}</b><br><span class="nota">Despachados: ${num(d)} kits</span></div>
-      <input class="rcK" data-l="${x.linea_id}" data-d="${d}" inputmode="numeric" value="${d}" style="width:80px;text-align:center;flex:0 0 auto"></li>`; }).join('')}</ul>
-    <label>Nombre de quien recibe</label><input id="rcNom" placeholder="opcional">
-    <div id="rcAviso" class="aviso amarillo" style="display:none;margin-top:10px"></div>
-    <button class="boton" data-acc="guardarRecepcion" data-id="${id}">Registrar recepción</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
-  const av = document.getElementById('rcAviso');
-  const rev = () => { const p = [...document.querySelectorAll('.rcK')].filter(i => Number(i.value) < Number(i.dataset.d)).map(i => Number(i.dataset.d) - Number(i.value)).reduce((a, b) => a + b, 0);
-    av.style.display = p ? '' : 'none'; av.innerHTML = p ? `Recepción parcial: faltan <b>${p} kit(s)</b>. La REM ${esc(r.codigo)} se anula y salen <b>dos remisiones nuevas</b>: una con lo recibido (firmada) y otra con los ${p} kit(s) pendientes, que no se firma hasta resolver la devolución.` : ''; };
-  document.querySelectorAll('.rcK').forEach(i => i.oninput = rev);
+  const devs = await q(sb.from('v_devoluciones').select('linea_id,pieza,cant_devolucion,productos_afectados,estado').eq('remision_id', id));
+  const abiertas = devs.filter(d => ['PENDIENTE', 'VENCIDA'].includes(d.estado));
+  abrirModal(`<h3>✂️ Partir REM ${esc(r.codigo)}</h3>
+    <p class="nota">Úselo cuando la devolución se va a demorar. Escriba cuántos kits quedan <b>por fuera</b> en cada referencia: la REM ${esc(r.codigo)} se anula y salen dos nuevas, una con lo que el cliente recibe (firmada) y otra con los kits afectados, que se firma cuando se resuelva.</p>
+    <ul class="lista">${items.map(x => { const d = x.kits ?? x.l.kits, ds = abiertas.filter(v => v.linea_id === x.linea_id), af = Math.min(d, ds.reduce((a, v) => Math.max(a, v.productos_afectados || 0), 0));
+      return `<li><div class="crece"><b>${esc(x.l.referencia)}</b><br><span class="nota">Despachados: ${num(d)} kits${ds.length ? ' · devoluciones abiertas: ' + ds.map(v => esc(v.pieza) + ' ×' + v.cant_devolucion).join(', ') : ''}</span></div>
+      <span style="width:84px;text-align:center"><small class="nota">Por fuera</small><input class="ptK" data-l="${x.linea_id}" data-d="${d}" inputmode="numeric" value="${af}" style="padding:8px;text-align:center"></span></li>`; }).join('')}</ul>
+    <label>Nombre de quien recibe lo demás</label><input id="ptNom" placeholder="opcional">
+    <button class="boton" data-acc="guardarParticion" data-id="${id}">✂️ Partir remisión</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+};
+ACC.guardarParticion = btn => {
+  const xs = [...document.querySelectorAll('.ptK')].map(i => ({linea_id: Number(i.dataset.l), fuera: Number(i.value), d: Number(i.dataset.d)}));
+  if (xs.some(x => !Number.isInteger(x.fuera) || x.fuera < 0 || x.fuera > x.d)) return toast('Revise los kits por fuera (entre 0 y lo despachado)', 'alerta');
+  if (!xs.some(x => x.fuera > 0)) return toast('Escriba cuántos kits quedan por fuera', 'alerta');
+  document.getElementById('rcNom')?.remove();
+  btn.insertAdjacentHTML('beforebegin', `<input type="hidden" id="rcNom" value="${esc(val('ptNom'))}">`);
+  btn.dataset.rec = JSON.stringify(xs.map(x => ({linea_id: x.linea_id, kits: x.d - x.fuera})));
+  ACC.guardarRecepcion(btn);
 };
 ACC.guardarRecepcion = btn => conBoton(btn, async () => {
-  const xs = [...document.querySelectorAll('.rcK')].map(i => ({linea_id: Number(i.dataset.l), kits: Number(i.value), d: Number(i.dataset.d)}));
-  if (xs.some(x => !Number.isInteger(x.kits) || x.kits < 0 || x.kits > x.d)) return toast('Revise los kits recibidos (entre 0 y lo despachado)', 'alerta');
-  const [res] = await rpc('recibir_remision', {p_id: Number(btn.dataset.id), p_recibidos: xs.map(({linea_id, kits}) => ({linea_id, kits})), p_recibe: val('rcNom')});
+  const rec = btn.dataset.rec ? JSON.parse(btn.dataset.rec) : [];
+  const [res] = await rpc('recibir_remision', {p_id: Number(btn.dataset.id), p_recibidos: rec, p_recibe: val('rcNom')});
   cerrarModal();
   if (!res.pendiente_id) { toast('Remisión recibida a conformidad'); return vRemisiones(CACHE.rem.f); }
   await vRemisiones(CACHE.rem.f);
-  abrirModal(`<h3>Recepción parcial registrada</h3>
+  abrirModal(`<h3>✂️ Remisión partida</h3>
     ${res.recibida_codigo ? `<p>✅ <b>REM ${esc(res.recibida_codigo)}</b>: lo recibido, ya firmada.</p>` : ''}
     <p>⏳ <b>REM ${esc(res.pendiente_codigo)}</b>: kits pendientes. No se firma hasta resolver la devolución.</p>
-    <p class="nota">Imprima las dos remisiones nuevas. Ahora registre qué piezas devolvió el cliente.</p>
-    <button class="boton" data-acc="nuevaDevolucion" data-id="${res.pendiente_id}">↩️ Registrar devolución</button>
+    <p class="nota">Imprima las dos remisiones nuevas. Las devoluciones de los kits por fuera pasaron a la pendiente.</p>
     <button class="boton sec" data-acc="verRemision" data-id="${res.pendiente_id}">🖨️ Imprimir pendiente</button>
     ${res.recibida_id ? `<button class="boton sec" data-acc="verRemision" data-id="${res.recibida_id}">🖨️ Imprimir recibida</button>` : ''}
     <button class="boton sec" data-acc="cerrar">Cerrar</button>`);
@@ -827,31 +847,112 @@ ACC.nuevaDevolucion = async el => {
   CACHE.dev = {r, ls};
   abrirModal(`<h3>↩️ Devolución · REM ${esc(r.codigo)}</h3><p class="nota">${esc(r.entrega_a || r.cliente)}</p>
     <label>Referencia</label><select id="dvL">${ls.map(l => `<option value="${l.linea_id}" data-ref="${l.referencia_id}">${esc(l.referencia)} · ${num(rl.find(x => x.linea_id === l.linea_id)?.kits ?? l.kits)} kits</option>`).join('')}</select>
-    <label>Pieza (de la carta)</label><select id="dvP"></select>
-    <input id="dvPT" placeholder="Escriba la pieza" style="display:none;margin-top:6px">
-    <div class="fila"><div><label>Piezas devueltas</label><input id="dvC" inputmode="numeric"></div><div><label>Fecha del reclamo</label><input id="dvF" type="date" value="${isoHoy()}"></div></div>
-    <label>Causal</label><select id="dvCa">${opciones(causales.filter(c => c.activa), 'causal_id', 'nombre')}</select>
-    <label>Descripción</label><input id="dvD" placeholder="ej. corcho en la cara vista">
+    <label>Fecha del reclamo</label><input id="dvF" type="date" value="${isoHoy()}">
+    <p class="nota" style="margin-top:8px">Una fila por cada medida devuelta: cada una se revisa, se asigna su responsable y se resuelve por separado.</p>
+    <div id="dvFilas"></div>
+    <button class="boton sec chico" type="button" id="dvMas">＋ Agregar otra medida</button>
     <button class="boton" data-acc="guardarDevolucion">Registrar devolución</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+  const causOpts = opciones(causales.filter(c => c.activa), 'causal_id', 'nombre', null, 'Causal');
+  let piezasHTML = '';
+  const fila = () => { const d = document.createElement('div'); d.className = 'tarjeta dvFila'; d.style.marginTop = '8px';
+    d.innerHTML = `<select class="dvP">${piezasHTML}</select><input class="dvPT" placeholder="Escriba la pieza" style="display:none;margin-top:6px">
+      <div class="fila" style="margin-top:6px"><input class="dvC" inputmode="numeric" placeholder="Piezas" style="flex:0 0 30%"><select class="dvCa">${causOpts}</select></div>
+      <input class="dvD" placeholder="Descripción (ej. corcho en la cara vista)" style="margin-top:6px">
+      ${document.querySelectorAll('.dvFila').length ? '<button class="enlace" type="button" data-q>Quitar esta medida</button>' : ''}`;
+    d.querySelector('.dvP').onchange = e => d.querySelector('.dvPT').style.display = e.target.value === 'otra' ? '' : 'none';
+    d.querySelector('[data-q]')?.addEventListener('click', () => d.remove());
+    document.getElementById('dvFilas').appendChild(d); };
+  document.getElementById('dvMas').onclick = fila;
   const cargarPiezas = async () => {
     const ref = document.querySelector('#dvL option:checked').dataset.ref;
     const ps = await q(sb.from('pieza').select('pieza_id,num,nombre,parte,largo,ancho,espesor,cantidad').eq('referencia_id', ref).order('num'));
-    document.getElementById('dvP').innerHTML = '<option value="">— escoja la pieza —</option>' + ps.map(p => `<option value="${p.pieza_id}">${esc(p.parte || '')} · ${esc(p.nombre || 'Pieza ' + p.num)} · ${[p.largo, p.ancho, p.espesor].filter(x => x != null).map(cm).join('×')} · ${num(p.cantidad)}/kit</option>`).join('') + '<option value="otra">Otra (no está en la carta)</option>';
+    piezasHTML = '<option value="">— pieza de la carta —</option>' + ps.map(p => `<option value="${p.pieza_id}">${esc(p.parte || '')} · ${esc(p.nombre || 'Pieza ' + p.num)} · ${[p.largo, p.ancho, p.espesor].filter(x => x != null).map(cm).join('×')} · ${num(p.cantidad)}/kit</option>`).join('') + '<option value="otra">Otra (no está en la carta)</option>';
+    document.getElementById('dvFilas').innerHTML = ''; fila();
   };
   document.getElementById('dvL').onchange = cargarPiezas;
-  document.getElementById('dvP').onchange = e => document.getElementById('dvPT').style.display = e.target.value === 'otra' ? '' : 'none';
   cargarPiezas();
 };
 ACC.guardarDevolucion = btn => conBoton(btn, async () => {
-  const p = val('dvP'), c = Number(val('dvC'));
-  if (!p) return toast('Escoja la pieza', 'alerta');
-  if (!(c > 0)) return toast('Escriba cuántas piezas devolvieron', 'alerta');
-  if (!val('dvCa')) return toast('Escoja la causal', 'alerta');
-  await rpc('crear_devolucion', {p_remision: CACHE.dev.r.remision_id, p_linea: Number(val('dvL')), p_pieza: p === 'otra' ? null : Number(p), p_pieza_texto: p === 'otra' ? val('dvPT') : null,
-    p_cantidad: c, p_fecha: val('dvF'), p_causal: Number(val('dvCa')), p_descripcion: val('dvD')});
-  cerrarModal(); toast('Devolución registrada. Siga en Devoluciones y calidad para revisarla contra la carta.', 'ok', 6000);
+  const filas = [...document.querySelectorAll('.dvFila')].map(d => ({p: d.querySelector('.dvP').value, pt: d.querySelector('.dvPT').value.trim(), c: Number(d.querySelector('.dvC').value), ca: d.querySelector('.dvCa').value, de: d.querySelector('.dvD').value}));
+  for (const [k, f] of filas.entries()) {
+    if (!f.p || (f.p === 'otra' && !f.pt)) return toast(`Medida ${k + 1}: escoja la pieza`, 'alerta');
+    if (!(f.c > 0)) return toast(`Medida ${k + 1}: escriba cuántas piezas`, 'alerta');
+    if (!f.ca) return toast(`Medida ${k + 1}: escoja la causal`, 'alerta');
+  }
+  for (const f of filas) await rpc('crear_devolucion', {p_remision: CACHE.dev.r.remision_id, p_linea: Number(val('dvL')), p_pieza: f.p === 'otra' ? null : Number(f.p), p_pieza_texto: f.p === 'otra' ? f.pt : null,
+    p_cantidad: f.c, p_fecha: val('dvF'), p_causal: Number(f.ca), p_descripcion: f.de});
+  cerrarModal(); toast(`${filas.length} medida(s) registrada(s). Revíselas en Devoluciones y calidad.`, 'ok', 6000);
   location.hash.startsWith('#/calidad') ? vCalidad(CACHE.cal?.sub) : vRemisiones(CACHE.rem.f);
 });
+
+// --- retraso por causa del cliente ---
+ACC.retraso = el => {
+  const id = Number(el.dataset.l), l = CACHE.rem.ls.find(x => x.linea_id === id), r = CACHE.rem.retDe(id);
+  abrirModal(`<h3>⏸️ Retraso por causa del cliente</h3><p class="nota">${esc(l.referencia)} · ${num(l.kits)} kits · programado ${fecha(l.fecha)}</p>
+    <p>Si el producto está listo en fábrica y el cliente no recoge o no recibe, regístrelo aquí: <b>no cuenta como incumplimiento</b> de CWP.</p>
+    <label>Causa</label><select id="rtC">${['CLIENTE NO RECOGE', 'CLIENTE NO RECIBE', 'OTRA CAUSA DEL CLIENTE'].map(c => `<option ${r.retraso_causa === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
+    <label>Detalle</label><input id="rtN" value="${esc(r.retraso_nota || '')}" placeholder="ej. el cliente no envió el camión, bodega llena…">
+    <button class="boton" data-acc="guardarRetraso" data-l="${id}">Guardar</button>
+    ${r.retraso_causa ? `<button class="boton sec" data-acc="quitarRetraso" data-l="${id}">Quitar la causa</button>` : ''}
+    <button class="boton sec" data-acc="cerrar">Cancelar</button>`);
+};
+ACC.guardarRetraso = btn => conBoton(btn, async () => {
+  if (!val('rtN')) return toast('Escriba el detalle', 'alerta');
+  await rpc('marcar_retraso', {p_linea: Number(btn.dataset.l), p_causa: val('rtC'), p_nota: val('rtN')});
+  cerrarModal(); toast('Retraso del cliente registrado'); vRemisiones(CACHE.rem.f);
+});
+ACC.quitarRetraso = btn => conBoton(btn, async () => {
+  await rpc('marcar_retraso', {p_linea: Number(btn.dataset.l), p_causa: null, p_nota: null});
+  cerrarModal(); toast('Causa retirada'); vRemisiones(CACHE.rem.f);
+});
+
+// --- historial ---
+function lineaTiempo(xs) {
+  if (!xs.length) return '<p class="nota">Sin movimientos registrados.</p>';
+  return `<ul class="tl">${xs.map(h => `<li><div class="tlf">${fechaHora(h.momento)}${h.usuario_nombre ? ' · ' + esc(h.usuario_nombre) : ''}</div>
+    <b>${esc(h.evento)}</b>${h.detalle ? `<div class="nota">${esc(h.detalle)}</div>` : ''}
+    ${h.remision_codigo && !/^REM/.test(h.detalle || '') ? `<div class="nota">REM ${esc(h.remision_codigo)}${h.referencia ? ' · ' + esc(h.referencia) : ''}</div>` : h.referencia ? `<div class="nota">${esc(h.referencia)}</div>` : ''}</li>`).join('')}</ul>`;
+}
+async function cadenaRemision(id) {   // la remisión, su origen y las que salieron de ella
+  const ids = new Set([id]);
+  for (let k = 0; k < 4; k++) {
+    const rs = await q(sb.from('remision').select('remision_id,origen_id').or(`remision_id.in.(${[...ids].join(',')}),origen_id.in.(${[...ids].join(',')})`));
+    const n = ids.size; rs.forEach(r => { ids.add(r.remision_id); if (r.origen_id) ids.add(r.origen_id); }); if (ids.size === n) break;
+  }
+  return [...ids];
+}
+ACC.historialRem = async el => {
+  const id = Number(el.dataset.id), ids = await cadenaRemision(id);
+  const lin = await q(sb.from('remision_linea').select('linea_id').in('remision_id', ids));
+  const [a, b] = await Promise.all([q(sb.from('v_historial').select('*').in('remision_id', ids)),
+    lin.length ? q(sb.from('v_historial').select('*').in('linea_id', [...new Set(lin.map(x => x.linea_id))]).eq('entidad', 'REFERENCIA')) : []]);
+  const xs = [...new Map([...a, ...b].map(x => [x.hist_id, x])).values()].sort((x, y) => x.momento.localeCompare(y.momento));
+  abrirModal(`<h3>📜 Historial</h3><p class="nota">Incluye las remisiones partidas de esta y sus devoluciones.</p>${lineaTiempo(xs)}<button class="boton sec" data-acc="cerrar">Cerrar</button>`);
+};
+ACC.historialDev = async el => {
+  const xs = await q(sb.from('v_historial').select('*').eq('devolucion_id', Number(el.dataset.id)).order('momento'));
+  abrirModal(`<h3>📜 Historial de la devolución</h3>${lineaTiempo(xs)}<button class="boton sec" data-acc="cerrar">Cerrar</button>`);
+};
+async function vHistorial(sub) {
+  const hoy = isoHoy(), d = CACHE.hist?.d || new Date(Date.now() - 7 * 864e5 - 5 * 3600e3).toISOString().slice(0, 10), h = CACHE.hist?.h || hoy, t = CACHE.hist?.t || '';
+  CACHE.hist = {d, h, t};
+  const xs = await q(sb.from('v_historial').select('*').gte('momento', d + 'T00:00:00-05:00').lte('momento', h + 'T23:59:59-05:00').order('momento', {ascending: false}).limit(1000));
+  const n = norm(t), ys = n ? xs.filter(x => norm([x.evento, x.detalle, x.remision_codigo, x.remision_cliente, x.referencia, x.usuario_nombre].join(' ')).includes(n)) : xs;
+  $app.innerHTML = `<div class="fila"><div><label>Desde</label><input id="hD" type="date" value="${d}"></div><div><label>Hasta</label><input id="hH" type="date" value="${h}"></div></div>
+    <label>Buscar</label><input id="hT" value="${esc(t)}" placeholder="REM, cliente, referencia, usuario, devolución…">
+    <div class="fila" style="margin-top:8px"><button class="boton chico" data-acc="filtrarHist">Ver</button><button class="boton sec chico" data-acc="excelHist">📥 Excel</button></div>
+    <p class="nota" style="margin-top:8px">${ys.length} movimiento(s)${xs.length === 1000 ? ' (se muestran los 1.000 más recientes; acorte el rango)' : ''}</p>
+    <div class="tarjeta">${lineaTiempo(ys)}</div>`;
+  CACHE.hist.ys = ys;
+}
+ACC.filtrarHist = () => { CACHE.hist = {d: val('hD'), h: val('hH'), t: val('hT')}; vHistorial(); };
+ACC.excelHist = () => {
+  const ys = CACHE.hist?.ys || []; if (!ys.length) return toast('No hay movimientos', 'alerta');
+  const filas = ys.map(x => ({'Fecha y hora': new Date(x.momento).toLocaleString('es-CO'), 'Usuario': x.usuario_nombre || '', 'Tipo': x.entidad, 'Movimiento': x.evento, 'Detalle': x.detalle || '',
+    'Remisión': x.remision_codigo || '', 'Cliente / entrega': x.remision_cliente || '', 'Referencia': x.referencia || ''}));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, hojaFormato(filas), 'Historial');
+  XLSX.writeFile(wb, `Historial ${CACHE.hist.d} a ${CACHE.hist.h}.xlsx`);
+};
 
 // --- módulo Devoluciones y calidad ---
 async function vCalidad(sub) {
@@ -893,6 +994,7 @@ function tarjetaDev(d) {
       ${paso === 'resolver' && puedeResp ? `<button class="boton chico verde" data-acc="resolverDev" data-id="${d.devolucion_id}">✅ Resolver</button>` : ''}
       ${d.decision !== 'PENDIENTE' && puedeRev && !d.fecha_resolucion ? `<button class="boton chico sec" data-acc="revisarDev" data-id="${d.devolucion_id}">Cambiar revisión</button>` : ''}
       ${d.decision === 'ACEPTADA' && d.accion && puedeResp ? `<button class="boton chico sec" data-acc="respDev" data-id="${d.devolucion_id}">✏️ Responsables</button>` : ''}
+      <button class="boton chico sec" data-acc="historialDev" data-id="${d.devolucion_id}">📜</button>
     </div></div>`;
 }
 const devDe = id => CACHE.cal.xs.find(d => d.devolucion_id === Number(id));
@@ -1036,19 +1138,21 @@ ACC.reporteCumplimiento = btn => conBoton(btn, async () => {
   if (!d && btn.dataset.f) { d = btn.dataset.f.slice(0, 8) + '01'; const f = new Date(btn.dataset.f + 'T12:00'); h = new Date(f.getFullYear(), f.getMonth() + 1, 0).toISOString().slice(0, 10); }
   if (!d || !h) return toast('Escoja el rango de fechas', 'alerta');
   const xs = await q(sb.from('v_cumplimiento').select('*').gte('despacho_programado', d).lte('despacho_programado', h).order('despacho_programado').order('remision'));
-  if (!xs.length) return toast('No hay remisiones en ese rango', 'alerta');
+  if (!xs.length) return toast('No hay despachos programados en ese rango', 'alerta');
   const wb = XLSX.utils.book_new(), resumen = [];
   const grupos = xs.reduce((g, x) => ((g[x.empresa] ||= []).push(x), g), {});
   for (const [e, ys] of Object.entries(grupos)) {
-    const filas = ys.map(x => ({'Cliente': e, 'Referencia': tipoProducto(x.producto), 'Designacion': designacion(x.producto), 'Producto/Kit': x.producto, 'Cantidad': x.cantidad, 'Remision': Number(x.remision) || x.remision,
-      'Despacho programado': fx(x.despacho_programado), 'Despacho realizado': fx(x.despacho_realizado), 'Dif. Entrega real': x.dif_dias,
-      'Entregado a tiempo?': x.dif_dias == null ? 'Sin despacho' : x.dif_dias <= 0 ? 'Sí' : 'No', 'Semana Despacho': semanaISO(x.despacho_programado), 'Año Despacho': Number(x.despacho_programado.slice(0, 4)),
-      'Estado remisión': x.estado, 'OP': x.op, 'OBSERVACIONES': x.observaciones}));
-    XLSX.utils.book_append_sheet(wb, hojaFormato(filas, {'Despacho programado': 'dd/mm/yyyy', 'Despacho realizado': 'dd/mm/yyyy'}), e.slice(0, 31).replace(/[\\/?*\[\]:]/g, ''));
-    const con = ys.filter(x => x.dif_dias != null), ok = con.filter(x => x.dif_dias <= 0);
-    resumen.push({'Cliente': e, 'Ítems despachados': ys.length, 'Unidades': ys.reduce((a, x) => a + x.cantidad, 0), 'A tiempo': ok.length, 'Con retraso': con.length - ok.length, '% cumplimiento': con.length ? ok.length / con.length : null});
+    const SI = {'A TIEMPO': 'Sí', 'A TIEMPO (CAUSA CLIENTE)': 'Sí (causa cliente)', 'EN PLAZO': 'En plazo', 'NO': 'No'};
+    const filas = ys.map(x => ({'Cliente': e, 'Referencia': tipoProducto(x.producto), 'Designacion': designacion(x.producto), 'Producto/Kit': x.producto, 'Cantidad': x.cantidad, 'Remision': x.remision ? Number(x.remision) || x.remision : 'Sin despachar',
+      'Despacho programado': fx(x.despacho_programado), 'Listo en fábrica': fx(x.listo_fabrica), 'Despacho realizado': fx(x.despacho_realizado), 'Dif. Entrega real': x.dif_dias,
+      'Entregado a tiempo?': SI[x.cumplimiento] || x.cumplimiento, 'Causa del cliente': x.retraso_causa || '', 'Semana Despacho': semanaISO(x.despacho_programado), 'Año Despacho': Number(x.despacho_programado.slice(0, 4)),
+      'Estado remisión': x.estado, 'OP': x.op, 'OBSERVACIONES': [x.retraso_nota, x.observaciones].filter(Boolean).join(' · ')}));
+    XLSX.utils.book_append_sheet(wb, hojaFormato(filas, {'Despacho programado': 'dd/mm/yyyy', 'Listo en fábrica': 'dd/mm/yyyy', 'Despacho realizado': 'dd/mm/yyyy'}), e.slice(0, 31).replace(/[\\/?*\[\]:]/g, ''));
+    const ev = ys.filter(x => x.cumplimiento !== 'EN PLAZO'), c = k => ev.filter(x => x.cumplimiento === k).length;
+    resumen.push({'Cliente': e, 'Ítems': ys.length, 'Unidades': ys.reduce((a, x) => a + x.cantidad, 0), 'A tiempo': c('A TIEMPO'), 'A tiempo (causa cliente)': c('A TIEMPO (CAUSA CLIENTE)'),
+      'Incumplidos CWP': c('NO'), 'Sin despachar': ys.filter(x => !x.remision).length, '% cumplimiento CWP': ev.length ? (c('A TIEMPO') + c('A TIEMPO (CAUSA CLIENTE)')) / ev.length : null});
   }
-  XLSX.utils.book_append_sheet(wb, hojaFormato(resumen, {'% cumplimiento': '0.0%'}), 'RESUMEN');
+  XLSX.utils.book_append_sheet(wb, hojaFormato(resumen, {'% cumplimiento CWP': '0.0%'}), 'RESUMEN');
   wb.SheetNames.unshift(wb.SheetNames.pop());
   XLSX.writeFile(wb, `Reporte de cumplimiento ${d} a ${h}.xlsx`);
 });
@@ -1478,7 +1582,7 @@ async function vConfig(sub = 'usuarios') {
     const ult = LS.get('ultimoRespaldo');
     const dias = ult ? Math.floor((Date.now() - Number(ult)) / 86400000) : null;
     $app.innerHTML = t + `<div class="tarjeta"><h3>Respaldo de la información</h3>
-      <p>Descarga un Excel con toda la información de la app: cartas, piezas, códigos, planes, alistamientos, novedades, avisos, remisiones (con OC y tiempos de despacho), consecutivo, devoluciones, causales, operarios, zonas, partes y usuarios (una hoja por tabla).</p>
+      <p>Descarga un Excel con toda la información de la app: cartas, piezas, códigos, planes, alistamientos, novedades, avisos, remisiones (con OC y tiempos de despacho), consecutivo, devoluciones, causales, operarios, historial, zonas, partes y usuarios (una hoja por tabla).</p>
       <p class="nota">${ult ? `Último respaldo desde este equipo: <b>${fechaHora(new Date(Number(ult)).toISOString())}</b> (hace ${dias} día${dias === 1 ? '' : 's'})` : 'Todavía no se ha descargado ningún respaldo desde este equipo.'}</p>
       ${dias === null || dias >= 7 ? '<div class="aviso amarillo">Se recomienda descargar un respaldo cada semana y guardarlo en el disco externo o en Drive.</div>' : ''}
       <button class="boton" data-acc="respaldo">💾 Descargar respaldo ahora</button>
