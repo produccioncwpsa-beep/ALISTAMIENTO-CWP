@@ -180,7 +180,7 @@ document.getElementById('btnAvisos').onclick = async () => {
     ${permiso === 'default' ? `<button class="boton azul" data-acc="activarNotif">Activar avisos en este equipo</button><p class="nota">Así le llega la alerta aunque esté en otra pestaña o con la pantalla bloqueada (mientras la app esté abierta).</p>` : ''}
     ${permiso === 'denied' ? '<div class="aviso amarillo">Las notificaciones están bloqueadas en este navegador. Actívelas en la configuración del sitio.</div>' : ''}
     <ul class="lista">${(data || []).map(a => `<li style="${a.creado > visto ? 'border-color:var(--verde);background:#e9f7ee' : ''}"><div class="crece">${esc(a.mensaje)}<br><span class="nota">${fechaHora(a.creado)}</span></div>
-      ${a.linea_id ? `<button class="boton chico" data-acc="acta" data-id="${a.linea_id}">📄 Acta</button>` : ''}</li>`).join('') || '<p class="nota">Todavía no hay referencias completadas.</p>'}</ul>
+      ${a.linea_id ? `<button class="boton chico" data-acc="acta" data-id="${a.linea_id}">📄 Acta</button><button class="boton chico" style="background:#25d366;color:#fff" data-acc="actaPdf" data-id="${a.linea_id}">📤 PDF</button>` : ''}</li>`).join('') || '<p class="nota">Todavía no hay referencias completadas.</p>'}</ul>
     <button class="boton sec" data-acc="cerrar">Cerrar</button>`);
   if (data?.length) LS.set('avisoVisto', data[0].creado);
   revisarAvisos(true);
@@ -322,7 +322,7 @@ async function vLinea(id, soloPend = CACHE.soloPend ?? false) {
     <span class="nota">${num(l.piezas_montadas)} de ${num(l.piezas_requeridas)} piezas · ${l.pendientes} por revisar · ${l.incompletas} incompletas</span></div>
     <div class="pestanas"><button class="${!soloPend ? 'activo' : ''}" data-acc="filtroPend" data-v="0" data-id="${id}">Todas (${items.length})</button>
     <button class="${soloPend ? 'activo' : ''}" data-acc="filtroPend" data-v="1" data-id="${id}">Por montar (${items.filter(a => a.estado !== 'COMPLETA').length})</button>
-    <button data-acc="imprimirLinea">🖨️ Lista</button><button data-acc="acta" data-id="${id}" class="${l.estado === 'COMPLETA' ? 'activo' : ''}">📄 Acta de despacho</button></div>`;
+    <button data-acc="imprimirLinea">🖨️ Lista</button><button data-acc="acta" data-id="${id}" class="${l.estado === 'COMPLETA' ? 'activo' : ''}">📄 Acta de despacho</button><button data-acc="actaPdf" data-id="${id}" style="background:#25d366;color:#fff">📤 Acta WhatsApp</button></div>`;
   if (!items.length) html += `<div class="aviso rojo">Esta referencia no tiene carta de producción cargada. Avise a planeación.</div>`;
   let parteAct = null;
   for (const a of ver) {
@@ -383,7 +383,7 @@ async function vFamilia(f, fam, soloPend = CACHE.soloPend ?? false) {
       ${g.estado === 'INCOMPLETA' ? `<br><span style="color:#6a5000;font-weight:700">Faltan ${num(g.faltan)}${g.zona ? ' · en ' + esc(zonas[g.zona]) : ''}</span>` : ''}</div>
       <div class="cant">${num(g.estado === 'INCOMPLETA' ? g.mon : g.req)}<small>${g.estado === 'INCOMPLETA' ? 'de ' + num(g.req) : 'piezas'}</small></div></div>`;
   });
-  if (ls.some(l => l.estado === 'COMPLETA')) html += `<div class="fila" style="margin-top:10px">${ls.filter(l => l.estado === 'COMPLETA').map(l => `<button class="boton verde chico" data-acc="acta" data-id="${l.linea_id}">📄 Acta ${esc(corto(l))}</button>`).join('')}</div>`;
+  if (ls.some(l => l.estado === 'COMPLETA')) html += `<div class="fila" style="margin-top:10px">${ls.filter(l => l.estado === 'COMPLETA').map(l => `<button class="boton verde chico" data-acc="acta" data-id="${l.linea_id}">📄 Acta ${esc(corto(l))}</button><button class="boton chico" style="background:#25d366;color:#fff" data-acc="actaPdf" data-id="${l.linea_id}">📤 PDF ${esc(corto(l))}</button>`).join('')}</div>`;
   html += `<p class="nota">Las piezas con la misma parte y medida se suman. Al marcar, la app reparte lo montado entre las referencias en orden (primero completa una y luego la otra), así cada una conserva su avance.</p>`;
   $app.innerHTML = html;
   if (nuevasCompletas.length) avisoCompleta(nuevasCompletas[0]);
@@ -1195,9 +1195,9 @@ ACC.reporteCumplimiento = btn => conBoton(btn, async () => {
 });
 
 /* ---------- acta de despacho: carta con anotaciones e historial de faltantes ---------- */
-async function imprimirActa(lineaId) {
+async function imprimirActa(lineaId, compartir = false) {
   const w = window.open('', '_blank');
-  if (!w) return toast('Permita las ventanas emergentes para imprimir', 'alerta');
+  if (!w) return toast('Permita las ventanas emergentes para abrir el acta', 'alerta');
   w.document.write('<p style="font-family:Arial">Preparando acta…</p>');
   const m = await maestros();
   const [[l], items, perf] = await Promise.all([
@@ -1221,10 +1221,12 @@ async function imprimirActa(lineaId) {
   const css = `body{font-family:Arial,sans-serif;margin:14px;color:#111;font-size:12px}h1{font-size:18px;margin:0}h2{font-size:14px;margin:16px 0 6px;border-bottom:2px solid #333}
     table{border-collapse:collapse;width:100%}td,th{border:1px solid #999;padding:4px 5px;text-align:left}th{background:#eee}.ok{color:#1a7f37;font-weight:bold}.mal{color:#b3261e;font-weight:bold}
     .cab{display:flex;justify-content:space-between;align-items:flex-start;border:2px solid #333;padding:8px;margin:8px 0}.cab div{line-height:1.6}.firmas{display:flex;gap:30px;margin-top:40px}.firmas div{flex:1;border-top:1px solid #333;padding-top:4px;text-align:center}
-    @media print{button{display:none}}`;
+    .bar{position:sticky;top:0;z-index:5;background:#3b2a1a;padding:10px;text-align:center;margin:-14px -14px 10px;color:#fff;font-size:12px}.bar button{font-size:16px;padding:10px 18px;border:0;border-radius:8px;background:#f2c200;font-weight:bold;cursor:pointer;margin:0 5px 6px}
+    tr{page-break-inside:avoid}
+    @media print{.bar{display:none}}`;
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Acta de despacho - ${esc(l.referencia)}</title><style>${css}</style></head><body>
-    <button onclick="print()" style="float:right;padding:8px 14px;font-size:14px">🖨️ Imprimir</button>
-    <h1>ACTA DE ALISTAMIENTO Y DESPACHO</h1><div>Colombian Woods Premium S.A.</div>
+    <div class="bar"><button onclick="compartirPDF(this)" style="background:#25d366;color:#fff">📤 Compartir PDF (WhatsApp)</button><button onclick="print()">🖨️ Imprimir</button></div>
+    <div class="hoja"><h1>ACTA DE ALISTAMIENTO Y DESPACHO</h1><div>Colombian Woods Premium S.A.</div>
     <div class="cab"><div><b>Referencia:</b> ${esc(l.referencia)}<br><b>Cliente:</b> ${esc(l.cliente || '')}<br><b>OP:</b> ${esc(l.op || '—')}</div>
       <div><b>Fecha de despacho:</b> ${fecha(l.fecha)}<br><b>Kits:</b> ${num(l.kits)}${USAR_ESTIBA ? `<br><b>Estiba N.º:</b> ${esc(l.estiba || '______')}` : ''}</div>
       <div><b>Avance:</b> <span class="${l.estado === 'COMPLETA' ? 'ok' : 'mal'}">${pct(l.piezas_montadas, l.piezas_requeridas)}% ${l.estado === 'COMPLETA' ? '— COMPLETO' : '— INCOMPLETO'}</span><br>
@@ -1240,15 +1242,36 @@ async function imprimirActa(lineaId) {
       <td><b>${esc(zonas[x.g.zona_id] || '')}</b></td><td>${esc(x.g.nota || '')}</td><td>${esc(quien[x.g.usuario] || '')}</td><td>${x.sol ? fechaHora(x.sol.momento) : '<span class="mal">pendiente</span>'}</td></tr>`).join('')}</table>`
       : '<p>Sin novedades: todas las piezas se montaron completas al primer alistamiento.</p>'}
     <p style="margin-top:10px"><b>Alistó:</b> ${esc(alistadores || '')} &nbsp; · &nbsp; <b>Impreso:</b> ${fechaHora(new Date().toISOString())}</p>
-    <div class="firmas"><div>Alistó</div><div>Revisó calidad</div><div>Despachó</div><div>Recibió transportador</div></div>
-    <script>setTimeout(()=>print(),500)<\/script></body></html>`;
+    <div class="firmas"><div>Alistó</div><div>Revisó calidad</div><div>Despachó</div><div>Recibió transportador</div></div></div>
+    <script src="${new URL('lib/html2pdf.bundle.min.js?v=0101', location.href).href}"><\/script>
+    <script>
+    const NOMBRE = ${JSON.stringify(`Acta ${l.referencia} - ${l.cliente || ''} ${fecha(l.fecha)}`.replace(/[^\p{L}\p{N} ._-]/gu, ' ').replace(/\s+/g, ' ').trim() + '.pdf')};
+    const TEXTO = ${JSON.stringify(`Acta de despacho · ${l.referencia} · ${l.cliente || ''} · ${num(l.kits)} kits · ${fecha(l.fecha)}`)};
+    function descargar(b) { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = NOMBRE; a.click(); }
+    async function compartirPDF(btn) {
+      const t = btn.textContent; btn.disabled = true; btn.textContent = 'Generando PDF…';
+      try {
+        const b = await html2pdf().set({margin: [8, 6, 8, 6], image: {type: 'jpeg', quality: .95}, html2canvas: {scale: 2}, pagebreak: {mode: ['css', 'legacy'], avoid: 'tr'}, jsPDF: {unit: 'mm', format: 'letter'}})
+          .from(document.querySelector('.hoja')).outputPdf('blob');
+        const f = new File([b], NOMBRE, {type: 'application/pdf'});
+        if (navigator.canShare && navigator.canShare({files: [f]})) {
+          try { await navigator.share({files: [f], title: NOMBRE, text: TEXTO}); }
+          catch (e) { if (e.name !== 'AbortError') { descargar(b); alert('No se pudo abrir compartir. El PDF quedó descargado: adjúntelo en WhatsApp.'); } }
+        } else { descargar(b); alert('El PDF quedó descargado. Ábralo desde WhatsApp para enviarlo.'); }
+      } catch (e) { alert('No se pudo generar el PDF: ' + e.message); }
+      finally { btn.disabled = false; btn.textContent = t; }
+    }
+    ${compartir ? '' : 'setTimeout(()=>print(),500)'}
+    <\/script></body></html>`;
   w.document.open(); w.document.write(html); w.document.close();
 }
 ACC.acta = el => imprimirActa(Number(el.dataset.id));
+ACC.actaPdf = el => imprimirActa(Number(el.dataset.id), true);
 function avisoCompleta(l) {
   abrirModal(`<div style="text-align:center"><div style="font-size:64px">✅</div><h2>¡${esc(l.referencia)} al 100%!</h2>
     <p>${num(l.piezas_requeridas)} piezas montadas${USAR_ESTIBA && l.estiba ? ' en la estiba ' + esc(l.estiba) : ''}.</p>
-    <p class="nota">Imprima el acta con la carta de producción y las novedades para pegarla en la estiba y archivarla.</p></div>
+    <p class="nota">Envíe el acta en PDF por WhatsApp o imprímala para pegarla en la estiba y archivarla.</p></div>
+    <button class="boton" style="background:#25d366;color:#fff" data-acc="actaPdf" data-id="${l.linea_id}">📤 Enviar acta en PDF por WhatsApp</button>
     <button class="boton verde" data-acc="acta" data-id="${l.linea_id}">🖨️ Imprimir acta de despacho</button>
     <button class="boton azul" data-acc="ir" data-ruta="remisiones/${l.fecha}">🚚 Ir a la remisión de despacho</button>
     <button class="boton sec" data-acc="cerrar">Más tarde</button>`);
