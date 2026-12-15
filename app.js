@@ -282,9 +282,13 @@ async function vAlistar(sub, extra, extra2) {
   if (sub === 'linea') return vLinea(Number(extra));
   if (sub === 'familia') return vFamilia(extra, decodeURIComponent(extra2 || ''));
   const f = sub || hoyISO();
-  const ls = await lineasDe(f);
+  const [ls, otras] = await Promise.all([lineasDe(f),
+    q(sb.from('v_avance_linea').select('fecha,estado,referencia,cliente').neq('fecha', f).neq('estado', 'COMPLETA').order('fecha').limit(300))]);
   const tr = ls.reduce((s, l) => s + l.piezas_requeridas, 0), tm = ls.reduce((s, l) => s + l.piezas_montadas, 0);
+  const porFecha = Object.entries(otras.reduce((g, l) => ((g[l.fecha] ||= []).push(l), g), {}));
   $app.innerHTML = `<label>Fecha de despacho</label><input id="aFecha" type="date" value="${f}">
+    ${porFecha.length ? `<div class="tarjeta" style="margin-top:10px"><b>📅 Otras fechas con alistamiento pendiente</b>
+      <div class="fila" style="margin-top:8px;flex-wrap:wrap">${porFecha.map(([d, xs]) => `<button class="boton chico ${d < hoyISO() ? 'rojo' : 'sec'}" style="flex:0 0 auto" data-acc="ir" data-ruta="alistar/${d}">${fecha(d)} · ${xs.length} ref.${d < hoyISO() ? ' (atrasada)' : ''}</button>`).join('')}</div></div>` : ''}
     ${ls.length && ls.some(l => l.estado === 'COMPLETA') ? `<button class="boton sec" style="margin-top:10px" data-acc="ir" data-ruta="remisiones/${f}">🚚 Remisiones de despacho del día</button>` : ''}
     ${ls.length ? `<div class="tarjeta" style="margin-top:12px;display:flex;gap:14px;align-items:center">${bigPct(tm, tr)}<div class="crece" style="flex:1"><b>Avance del despacho</b>${barra(tm, tr)}<span class="nota">${num(tm)} de ${num(tr)} piezas · ${ls.filter(l => l.estado === 'COMPLETA').length} de ${ls.length} referencias completas</span></div></div>` : ''}
     ${ls.length ? `<ul class="lista" style="margin-top:12px">${Object.entries(ls.reduce((g, l) => ((g[familia(l.referencia)] ||= []).push(l), g), {})).map(([fam, xs]) =>
