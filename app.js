@@ -542,7 +542,7 @@ async function vRemisiones(sub) {
           ${devDe(r.remision_id).length ? `<span class="chip ${abiertas(r.remision_id) ? 'INCOMPLETA' : 'COMPLETA'}">↩️ ${devDe(r.remision_id).length} devolución(es)${abiertas(r.remision_id) ? ' · ' + abiertas(r.remision_id) + ' abierta(s)' : ''}</span>` : ''}
           ${r.anulada && r.motivo_anulacion ? `<br><span class="nota">${esc(r.motivo_anulacion)}</span>` : ''}<br>
           ${!r.anulada && esJamar(r) ? (r.oc ? `<span class="chip COMPLETA">OC ${esc(r.oc)}</span>` : `<span class="chip INCOMPLETA">OC pendiente · ${diasDesde(r.creado)} d</span>`) : ''}<br>
-          <span class="nota">${esc(r.cliente)}${r.entrega_a ? ' → ' + esc(r.entrega_a) : ''} · ${lineasRem(r.remision_id).length} ítem(s) · ${num(kitsRem(r.remision_id))} kits${r.entrega_directa ? ' · entrega directa' : r.placa ? ' · placa ' + esc(r.placa) : ''}</span>
+          <span class="nota">📅 Fecha remisión: <b>${fecha(fechaRem(r))}</b><br>${esc(r.cliente)}${r.entrega_a ? ' → ' + esc(r.entrega_a) : ''} · ${lineasRem(r.remision_id).length} ítem(s) · ${num(kitsRem(r.remision_id))} kits${r.entrega_directa ? ' · entrega directa' : r.placa ? ' · placa ' + esc(r.placa) : ''}</span>
           ${r.anulada ? '' : `<div class="tiempos">
             <span>✅ 100 %: <b>${hora(completoRem(r.remision_id)) || '—'}</b></span>
             <span>▶️ Inicio: <b>${hora(r.inicio_despacho) || '—'}</b>${r.inicio_despacho ? ` <small>(espera ${dur(minEntre(completoRem(r.remision_id), r.inicio_despacho))})</small>` : ''}</span>
@@ -551,7 +551,7 @@ async function vRemisiones(sub) {
           ${tengo('PLANEACION') && r.inicio_despacho ? `<button class="enlace" data-acc="deshacerDespacho" data-id="${r.remision_id}" data-ev="${r.fin_despacho ? 'FIN' : 'INICIO'}">Corregir ${r.fin_despacho ? 'finalización' : 'inicio'}</button>` : ''}`}</div>
           <div class="fila" style="margin-top:6px"><button class="boton chico" style="flex:0 0 auto" data-acc="verRemision" data-id="${r.remision_id}">🖨️ Imprimir</button>
           <button class="boton chico" style="flex:0 0 auto;background:#25d366" data-acc="compartirRemision" data-id="${r.remision_id}">📤 WhatsApp</button>
-          ${!r.anulada && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="editarRemision" data-id="${r.remision_id}">✏️ Transporte</button>` : ''}
+          ${!r.anulada && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="editarRemision" data-id="${r.remision_id}">✏️ Fecha / transporte</button>` : ''}
           ${!r.anulada && r.estado === 'EMITIDA' && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton chico" style="flex:0 0 auto" data-acc="recepcion" data-id="${r.remision_id}" data-ab="${abiertas(r.remision_id)}">✍️ Recibida</button>` : ''}
           ${!r.anulada && r.estado !== 'PENDIENTE' && abiertas(r.remision_id) && tengo('DESPACHO', 'PLANEACION') ? `<button class="boton sec chico" style="flex:0 0 auto" data-acc="partir" data-id="${r.remision_id}">✂️ Partir remisión</button>` : ''}
           <button class="boton sec chico" style="flex:0 0 auto" data-acc="historialRem" data-id="${r.remision_id}">📜 Historial</button>
@@ -576,6 +576,8 @@ ACC.nuevaRemision = el => {
       <span style="flex:1"><b>${esc(l.referencia)}</b><br><span class="nota">${esc(l.codigo || '')} · ${num(l.kits)} kits</span></span>
       ${USAR_PAQUETES ? `<span style="width:78px;text-align:center"><small class="nota">Paquetes</small><input class="rmPaq" data-l="${l.linea_id}" inputmode="numeric" value="${CACHE.paqPorKit?.[l.referencia_id] ? Math.round(CACHE.paqPorKit[l.referencia_id] * l.kits) : ''}" style="padding:8px;text-align:center"></span>` : ''}</label></li>`).join('')}</ul>
     ${USAR_PAQUETES ? '<p class="nota">Paquetes = bultos físicos que se cargan (el cliente cuenta paquetes, no kits). Se sugiere según la última remisión de cada referencia.</p>' : ''}
+    <label>Fecha de la remisión</label><input type="date" id="rmFecha" value="${isoHoy()}">
+    <p class="nota" style="margin-top:4px">Es la fecha que el cliente acepta como despacho o recogida. Puede ser distinta del día en que el producto quedó al 100 %.</p>
     <label>Cliente (se factura a)</label><input id="rmCli" value="${esc(d.cliente)}">
     <label>Entregar en</label><input id="rmEnt" value="${esc(d.entrega)}" placeholder="vacío = al mismo cliente">
     <label style="display:flex;gap:10px;align-items:center;margin-top:12px"><input type="checkbox" id="rmDir" ${d.directa ? 'checked' : ''} style="width:22px;height:22px"> Entrega directa, sin conductor (ej. Thamara, al lado)</label>
@@ -588,6 +590,8 @@ ACC.crearRemision = btn => {
   const ids = [...document.querySelectorAll('.rmL:checked')].map(c => Number(c.value));
   if (!ids.length) return toast('Escoja al menos una referencia', 'alerta');
   if (!val('rmCli')) return toast('Escriba el cliente', 'alerta');
+  const fRem = val('rmFecha');
+  if (!fRem) return toast('Escriba la fecha de la remisión', 'alerta');
   const directa = document.getElementById('rmDir').checked;
   if (!directa && (!val('rmPlaca') || !val('rmCond'))) return toast('Escriba la placa y el conductor (o marque entrega directa)', 'alerta');
   const paq = ids.map(id => { const v = document.querySelector(`.rmPaq[data-l="${id}"]`)?.value.trim(); return v === '' ? null : Number(v); });
@@ -598,6 +602,7 @@ ACC.crearRemision = btn => {
       const [r] = await rpc('crear_remision', {p_fecha: CACHE.rem.f, p_cliente: val('rmCli').toUpperCase(), p_lineas: ids,
         p_transportadora: val('rmTrans'), p_placa: val('rmPlaca'), p_conductor: val('rmCond'), p_cedula: val('rmCed'), p_observaciones: null,
         p_entrega_a: val('rmEnt').toUpperCase(), p_entrega_directa: directa, p_paquetes: USAR_PAQUETES ? paq : null});
+      await ponerFechaRemision(r.remision_id, fRem);
       cerrarModal(); toast('Remisión ' + r.codigo + ' generada');
       await imprimirRemision(r.remision_id, w);
       vRemisiones(CACHE.rem.f);
@@ -656,13 +661,22 @@ ACC.compartirRemision = el => imprimirRemision(Number(el.dataset.id), null, true
 ACC.verRemision = el => imprimirRemision(Number(el.dataset.id));
 ACC.editarRemision = el => {
   const r = CACHE.rem.rems[el.dataset.id];
-  abrirModal(`<h3>REM ${esc(r.codigo)} · transporte</h3>${camposTransporte(r)}
+  abrirModal(`<h3>REM ${esc(r.codigo)} · fecha y transporte</h3>
+    <label>Fecha de la remisión</label><input type="date" id="rmFecha" value="${esc(fechaRem(r))}">${camposTransporte(r)}
     <button class="boton" data-acc="guardarRemision" data-id="${r.remision_id}">Guardar</button><button class="boton sec" data-acc="cerrar">Cancelar</button>`);
 };
 ACC.guardarRemision = btn => conBoton(btn, async () => {
+  if (!val('rmFecha')) return toast('Escriba la fecha de la remisión', 'alerta');
+  await ponerFechaRemision(Number(btn.dataset.id), val('rmFecha'), true);
   await rpc('editar_remision', {p_id: Number(btn.dataset.id), p_transportadora: val('rmTrans'), p_placa: val('rmPlaca'), p_conductor: val('rmCond'), p_cedula: val('rmCed'), p_observaciones: null});
   cerrarModal(); toast('Remisión actualizada'); vRemisiones(CACHE.rem.f);
 });
+// fecha de la remisión (la que acepta el cliente), distinta del día del 100 %
+const fechaRem = r => r.fecha_remision || (r.creado ? new Date(new Date(r.creado).getTime() - 5 * 3600e3).toISOString().slice(0, 10) : r.fecha);
+async function ponerFechaRemision(id, f, avisar = false) {
+  const {error} = await sb.rpc('fecha_remision', {p_id: id, p_fecha: f});
+  if (error && (avisar || f !== isoHoy())) toast('No se pudo guardar la fecha de la remisión: ' + (/fecha_remision/.test(error.message) ? 'falta correr el PASO 14 en Supabase' : error.message), 'alerta', 7000);
+}
 ACC.anularRemision = el => {
   const r = CACHE.rem.rems[el.dataset.id];
   abrirModal(`<h3>Anular REM ${esc(r.codigo)}</h3><p>El número queda usado y la remisión sale marcada <b>ANULADA</b>. Sus referencias quedan libres para una remisión nueva.</p>
@@ -697,7 +711,7 @@ async function imprimirRemision(id, w, compartir = false) {
   const items = ls.map((l, i) => ({i: i + 1, cod: codDe(l), des: (l.referencia || '').toUpperCase(), cant: rlDe(l.linea_id).kits ?? l.kits, paq: rlDe(l.linea_id).paquetes, comp: fc(rlDe(l.linea_id).completado)}));
   const totK = items.reduce((a, x) => a + (x.cant || 0), 0), totP = items.reduce((a, x) => a + (x.paq || 0), 0);
   const ultimo100 = rl.map(x => x.completado).filter(Boolean).sort().pop();
-  const fTxt = fdia(r.fecha + 'T12:00');
+  const fTxt = fdia(fechaRem(r) + 'T12:00');
   const logo = await logoData();
   const transp = r.entrega_directa ? 'Entrega directa · sin conductor' : [r.transportadora && 'Transportadora: <b>' + esc(r.transportadora) + '</b>', r.placa && 'Placa: <b>' + esc(r.placa) + '</b>',
     r.conductor && 'Conductor: <b>' + esc(r.conductor) + '</b>', r.cedula && 'C.C. <b>' + esc(r.cedula) + '</b>'].filter(Boolean).join(' &nbsp;·&nbsp; ');
