@@ -1117,9 +1117,10 @@ ACC.respDev = async el => {
     <label>Operario que falló</label><select id="rsO">${opciones(ops, 'operario_id', 'nombre', dv.operario_falla_id, '— sin identificar —')}</select>
     <label>¿Qué se hace?</label><div class="fila" id="rsA">
       <button class="boton ${dv.accion === 'REPROCESO' ? '' : 'sec'}" data-v="REPROCESO" type="button">🔧 Reprocesar</button>
-      <button class="boton ${dv.accion === 'REEMPLAZO' ? '' : 'sec'}" data-v="REEMPLAZO" type="button">🪵 Reemplazar (sacar de nuevo)</button></div>
-    <p class="nota" id="rsNota">${dv.accion === 'REEMPLAZO' ? 'Las piezas nuevas pasan otra vez por todo el proceso.' : ''}</p>
-    <label>Dónde se reprocesa / vuelve a fabricar</label><select id="rsZR">${opciones(zonas, 'zona_id', 'nombre', dv.zona_reproceso_id)}</select>
+      <button class="boton ${dv.accion === 'REEMPLAZO' ? '' : 'sec'}" data-v="REEMPLAZO" type="button">🪵 Reemplazar (sacar de nuevo)</button>
+      <button class="boton ${dv.accion === 'REEMPLAZO TOTAL' ? '' : 'sec'}" data-v="REEMPLAZO TOTAL" type="button" style="flex-basis:100%">🔁 Reemplazo total · todo el proceso</button></div>
+    <p class="nota" id="rsNota">${notaAccion(dv.accion)}</p>
+    <label>Dónde se reprocesa / vuelve a fabricar</label><select id="rsZR" ${dv.accion === 'REEMPLAZO TOTAL' ? 'disabled' : ''}>${dv.accion === 'REEMPLAZO TOTAL' ? '<option value="">Todo el proceso</option>' : opciones(zonas, 'zona_id', 'nombre', dv.zona_reproceso_id)}</select>
     <label>Quién hace el reproceso</label><select id="rsOR">${opciones(ops, 'operario_id', 'nombre', dv.operario_reproceso_id)}</select>
     <div class="fila" style="margin-top:6px;align-items:end"><div><label>¿El operario no está en la lista?</label><input id="rsNuevo" placeholder="Nombre del operario"></div>
       <button class="boton sec chico" style="flex:0 0 auto" data-acc="nuevoOperario">Agregar</button></div>
@@ -1127,9 +1128,14 @@ ACC.respDev = async el => {
   document.querySelectorAll('#rsA button').forEach(b => b.onclick = () => {
     document.querySelectorAll('#rsA button').forEach(x => x.className = 'boton sec'); b.className = 'boton';
     document.querySelector('[data-acc=guardarResp]').dataset.a = b.dataset.v;
-    document.getElementById('rsNota').textContent = b.dataset.v === 'REEMPLAZO' ? 'Las piezas nuevas pasan otra vez por todo el proceso.' : '';
+    document.getElementById('rsNota').textContent = notaAccion(b.dataset.v);
+    const zr = document.getElementById('rsZR'), total = b.dataset.v === 'REEMPLAZO TOTAL';
+    zr.disabled = total;
+    zr.innerHTML = total ? '<option value="">Todo el proceso</option>' : opciones(zonas, 'zona_id', 'nombre', dv.zona_reproceso_id);
   });
 };
+const notaAccion = a => a === 'REEMPLAZO TOTAL' ? 'La pieza se reemplaza completa y vuelve a pasar por TODO el proceso, desde corte.'
+  : a === 'REEMPLAZO' ? 'Las piezas nuevas pasan otra vez por todo el proceso.' : '';
 ACC.nuevoOperario = btn => conBoton(btn, async () => {
   const n = val('rsNuevo').trim(); if (!n) return toast('Escriba el nombre', 'alerta');
   const [o] = await q(sb.from('operario').insert({nombre: n}).select());
@@ -1141,7 +1147,9 @@ ACC.guardarResp = btn => conBoton(btn, async () => {
   if (!val('rsZ')) return toast('Escoja la operación que falló', 'alerta');
   if (!btn.dataset.a) return toast('Escoja si se reprocesa o se reemplaza', 'alerta');
   const n = s => val(s) ? Number(val(s)) : null;
-  await rpc('responsables_devolucion', {p_id: Number(btn.dataset.id), p_zona_falla: n('rsZ'), p_operario_falla: n('rsO'), p_accion: btn.dataset.a, p_zona_reproceso: n('rsZR'), p_operario_reproceso: n('rsOR')});
+  const {error} = await sb.rpc('responsables_devolucion', {p_id: Number(btn.dataset.id), p_zona_falla: n('rsZ'), p_operario_falla: n('rsO'), p_accion: btn.dataset.a,
+    p_zona_reproceso: btn.dataset.a === 'REEMPLAZO TOTAL' ? null : n('rsZR'), p_operario_reproceso: n('rsOR')});
+  if (error) return toast(/accion_check/.test(error.message) ? 'Para "Reemplazo total" falta correr el PASO 16 en Supabase' : error.message, 'alerta', 7000);
   cerrarModal(); toast('Responsables guardados'); vCalidad(CACHE.cal.sub);
 });
 ACC.resolverDev = el => {
