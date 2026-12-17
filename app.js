@@ -1052,7 +1052,7 @@ function tarjetaDev(d) {
       ${d.horas_corriendo != null ? `<span>⏱️ <b>${hh(d.horas_corriendo)}</b> hábiles de 24${d.horas_corriendo > 24 ? ' · <b style="color:var(--rojo)">vencida</b>' : ' · quedan ' + hh(24 - d.horas_corriendo)}</span>` : ''}
       <span>Revisión: <b>${esc(d.decision)}</b></span>${d.accion ? `<span>Acción: <b>${esc(d.accion)}</b></span>` : ''}
       ${d.proceso ? `<span>Falló: <b>${esc(d.proceso)}</b>${d.operario_falla ? ' · ' + esc(d.operario_falla) : ''}</span>` : ''}
-      ${d.zona_reproceso || d.operario_reproceso ? `<span>Reprocesa: <b>${esc([d.zona_reproceso, d.operario_reproceso].filter(Boolean).join(' · '))}</b></span>` : ''}
+      ${d.accion === 'REEMPLAZO TOTAL' || d.zona_reproceso || d.operario_reproceso ? `<span>${d.accion === 'REEMPLAZO TOTAL' ? '🔁 Reemplazo total · ' : ''}Reprocesa: <b>${esc([zonaRep(d), d.operario_reproceso].filter(Boolean).join(' · '))}</b></span>` : ''}
       ${d.fecha_resolucion ? `<span>Resuelta: <b>${d.resolucion_momento ? fechaHora(d.resolucion_momento) : fecha(d.fecha_resolucion)}</b>${d.decision === 'ACEPTADA' ? ' · ' + hh(d.horas_habiles) + ' hábiles' : ''}${d.cant_entregada != null ? ' · ' + num(d.cant_entregada) + ' pzas entregadas' : ''}</span>` : ''}</div>
     ${d.descripcion ? `<p class="nota" style="margin:6px 0 0">📝 ${esc(d.descripcion)}</p>` : ''}${d.revision_nota ? `<p class="nota" style="margin:4px 0 0">🔍 ${esc(d.revision_nota)}</p>` : ''}
     <div class="fila" style="margin-top:8px">
@@ -1134,6 +1134,7 @@ ACC.respDev = async el => {
     zr.innerHTML = total ? '<option value="">Todo el proceso</option>' : opciones(zonas, 'zona_id', 'nombre', dv.zona_reproceso_id);
   });
 };
+const zonaRep = d => d.accion === 'REEMPLAZO TOTAL' ? 'Todo el proceso' : d.zona_reproceso;
 const notaAccion = a => a === 'REEMPLAZO TOTAL' ? 'La pieza se reemplaza completa y vuelve a pasar por TODO el proceso, desde corte.'
   : a === 'REEMPLAZO' ? 'Las piezas nuevas pasan otra vez por todo el proceso.' : '';
 ACC.nuevoOperario = btn => conBoton(btn, async () => {
@@ -1213,7 +1214,7 @@ ACC.reporteCalidad = btn => conBoton(btn, async () => {
     'Fecha/hora cliente informa': x.reclamo_momento ? new Date(x.reclamo_momento) : null, 'Fecha/hora llegada piezas': x.piezas_recibidas ? new Date(x.piezas_recibidas) : null, 'Horas hasta llegada piezas': x.horas_hasta_piezas,
     'Fecha/hora resolución': x.resolucion_momento ? new Date(x.resolucion_momento) : null, 'Horas hábiles resolución (meta 24)': x.horas_habiles,
     'Total Productos Afectados': x.productos_afectados, '% Afectación por Productos': x.pct_productos,
-    'Revisión vs carta': x.decision, 'Nota revisión': x.revision_nota, 'Acción': x.accion, 'Operario que falló': x.operario_falla, 'Reproceso en': x.zona_reproceso, 'Quién reprocesa': x.operario_reproceso, 'OP': x.op, 'Descripción': x.descripcion}));
+    'Revisión vs carta': x.decision, 'Nota revisión': x.revision_nota, 'Acción': x.accion, 'Operario que falló': x.operario_falla, 'Reproceso en': zonaRep(x), 'Quién reprocesa': x.operario_reproceso, 'OP': x.op, 'Descripción': x.descripcion}));
   if (!filas.length) filas.push({'N°': '', 'Empresa': 'Sin devoluciones en el rango'});
   // resumen por cliente (empresa que recibe)
   const emp = [...new Set([...cum.map(c => c.empresa), ...xs.map(x => x.empresa)])].sort();
